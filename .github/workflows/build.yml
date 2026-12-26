@@ -198,7 +198,7 @@ jobs:
       - name: Old file names for older desktop apps
         run: for f in web/fw/*.app.bin; do cp "$f" "web/fw/agn-$(basename "$f")"; done
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web            # site root = web/, so index.html (the landing) is at the root and ./fw/ is same-origin
