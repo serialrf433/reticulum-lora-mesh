@@ -103,7 +103,8 @@ neighbours with live RSSI and SNR.
   step 3), and you have end-to-end encrypted LXMF messages, images and files across
   the mesh. This is the quickest end-to-end test.
 - **Sideband or another Reticulum app on a phone.** Pair with the companion, then pick
-  it as a Bluetooth RNode.
+  it as a Bluetooth RNode. Step by step:
+  [`docs/mobile-app-testing.md`](docs/mobile-app-testing.md).
 - **A computer.** Plug a companion in and add a stock `RNodeInterface` on its serial
   port to your Reticulum config. No extra software to install. See
   [`docs/reticulum.md`](docs/reticulum.md).
@@ -325,6 +326,7 @@ follows MeshCore's driver, but it has not been seen on a real T114: if the scree
 the picture is upside down or shifted, please say so in your board report.
 
 **Flashing and bring-up: [`docs/hardware-bringup.md`](docs/hardware-bringup.md).**
+A Pro Micro that no longer shows up over USB: [`docs/promicro-swd-recovery.md`](docs/promicro-swd-recovery.md).
 
 ## Compared with a stock RNode
 
