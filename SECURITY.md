@@ -35,11 +35,9 @@ There are no backported patches for older tags.
 
 ## Reporting a vulnerability
 
-**Please do not open a public issue for a security vulnerability.** Use one of:
-
-1. **GitHub private vulnerability reporting** (preferred) — the **Security** tab →
-   **"Report a vulnerability"**. This keeps the report private until a fix is ready.
-2. **Email** — `rob@woodhousellc.com` (Woodhouse LLC). PGP available on request.
+**Please do not open a public issue for a security vulnerability.** Use GitHub's private
+vulnerability reporting: the **Security** tab → **"Report a vulnerability"**. This keeps the
+report private until a fix is ready.
 
 Please include: affected version/commit, a description, and ideally a proof-of-concept or
 the steps to reproduce. This is a single-maintainer project, so response is **best-effort**
