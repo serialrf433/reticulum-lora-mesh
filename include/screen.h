@@ -66,21 +66,15 @@ public:
         Wire.setPins(AGN_SCREEN_SDA, AGN_SCREEN_SCL);   // nRF52 core: pins before begin
         Wire.begin();
 #endif
-        Wire.beginTransmission(AGN_SCREEN_ADDR);
-        present_ = Wire.endTransmission() == 0;
-        if (!present_) {
-            // Nothing answered: let go of the pins. The reset pin goes low: on a Heltec V4 with a
-            // colour screen instead of the OLED it is the backlight, which would stay lit.
-            Wire.end();
-#if defined(AGN_SCREEN_RST)
-            digitalWrite(AGN_SCREEN_RST, LOW);
-#endif
-            return;
-        }
+        // A real screen answers at its own address, at once, every time. With a data line that is
+        // held low every address seems to answer; that is no screen.
+        present_ = answers(AGN_SCREEN_ADDR) && !answers(NOBODY) && answers(AGN_SCREEN_ADDR);
+        if (!present_) { give_up(); return; }
         g_.setBusClock(400000);
         g_.setI2CAddress(AGN_SCREEN_ADDR << 1);
         g_.begin();
         g_.setContrast(60);
+        if (!answers(AGN_SCREEN_ADDR)) give_up();
     }
     bool present() const { return present_; }
     // Two lines at once, e.g. at start-up or when the radio fails.
@@ -89,7 +83,7 @@ public:
         g_.clearBuffer();
         g_.setFont(u8g2_font_7x13B_tr); g_.drawStr(0, 24, a);
         g_.setFont(u8g2_font_6x10_tr);  g_.drawStr(0, 44, b);
-        g_.sendBuffer(); row_ = 8;
+        for (row_ = 0; row_ < 8;) send_row();
     }
     void on(bool yes) { if (present_ && yes != on_) { on_ = yes; g_.setPowerSave(yes ? 0 : 1); } }
     bool is_on() const { return present_ && on_; }
@@ -103,10 +97,37 @@ public:
         for (uint8_t i = 0; i < mesh::StatusLines::LINES; i++) g_.drawStr(dx, 22 + dy + 10 * i, l.line[i]);
         row_ = 0;
     }
-    void tick() { if (is_on() && row_ < 8) g_.updateDisplayArea(0, row_++, 16, 1); }
+    void tick() { if (is_on() && row_ < 8) send_row(); }
 private:
+    static const uint8_t NOBODY = 0x08;               // an address no part on these boards has
+    static const uint32_t SLOW_MS = 40;               // an answer takes well under 1 ms
+    static const uint32_t SLOW_ROW_MS = 100;          // one row takes about 3 ms, 12 on a slow bus
+
+    static bool answers(uint8_t addr) {
+        const uint32_t t = millis();
+        Wire.beginTransmission(addr);
+        return Wire.endTransmission() == 0 && millis() - t < SLOW_MS;
+    }
+    // A screen whose bus hangs costs a second for each message (seen on a Heltec V4: two minutes
+    // to start, then 8 s for each picture, with the radio waiting). Do without it instead. Two
+    // slow rows in a row, as a write to the flash can hold up one.
+    void send_row() {
+        const uint32_t t = millis();
+        g_.updateDisplayArea(0, row_++, 16, 1);
+        slow_ = millis() - t >= SLOW_ROW_MS ? slow_ + 1 : 0;
+        if (slow_ >= 2) { give_up(); row_ = 8; }
+    }
+    // No (usable) screen: let go of the pins. The reset pin goes low: on a Heltec V4 with a
+    // colour screen instead of the OLED it is the backlight, which would stay lit.
+    void give_up() {
+        present_ = false;
+        Wire.end();
+#if defined(AGN_SCREEN_RST)
+        digitalWrite(AGN_SCREEN_RST, LOW);
+#endif
+    }
     ScreenDriver g_{U8G2_R0, U8X8_PIN_NONE, AGN_SCREEN_SCL, AGN_SCREEN_SDA};
     bool present_ = false, on_ = true;
-    uint8_t row_ = 8;
+    uint8_t row_ = 8, slow_ = 0;
 };
 #endif

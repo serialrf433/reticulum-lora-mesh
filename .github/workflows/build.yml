@@ -58,6 +58,7 @@ jobs:
         run: |
           pio run -e lilygo-tdeck-nodeonly -e lilygo-tdeck-demo
           bash test_deck/run.sh
+          bash test_screen/run.sh
 
       # Size budget gate (docs/size-budget.md): emits a per-board flash/RAM
       # table into the job summary and fails the build if any board exceeds
