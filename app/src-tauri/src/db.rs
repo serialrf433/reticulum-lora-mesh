@@ -32,9 +32,16 @@ pub fn open(path: &Path) -> Result<Connection, String> {
          CREATE TABLE IF NOT EXISTS placed (
            id TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, ts INTEGER NOT NULL);
          -- nodes the operator took off the list, and when; their history is kept
-         CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY, ts INTEGER NOT NULL);",
+         CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY, ts INTEGER NOT NULL);
+         -- troubles told to the operator (`alerts.rs`); id '' = the gateway connection
+         CREATE TABLE IF NOT EXISTS alert (
+           ts INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, over_ts INTEGER);",
     )
     .map_err(|e| e.to_string())?;
+    // added in 0.2.4; an older history gets the column once
+    if c.prepare("SELECT noise_dbm FROM status LIMIT 0").is_err() {
+        c.execute_batch("ALTER TABLE status ADD COLUMN noise_dbm INTEGER").map_err(|e| e.to_string())?;
+    }
     Ok(c)
 }
 
@@ -42,9 +49,9 @@ pub fn open(path: &Path) -> Result<Connection, String> {
 pub fn add_status(c: &Connection, ts: u64, via: &str, s: &RemoteStatus) -> Result<(), String> {
     let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute(
-        "INSERT INTO status (ts,id,via,fw,up_min,sf,power_dbm,batt_mv,batt_pct,role,ble,name,cell)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-        params![ts as i64, s.id, via, s.fw, s.up_min, s.sf, s.power_dbm, s.batt_mv, s.batt_pct, s.role, s.ble, s.name, s.cell],
+        "INSERT INTO status (ts,id,via,fw,up_min,sf,power_dbm,batt_mv,batt_pct,role,ble,name,cell,noise_dbm)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        params![ts as i64, s.id, via, s.fw, s.up_min, s.sf, s.power_dbm, s.batt_mv, s.batt_pct, s.role, s.ble, s.name, s.cell, s.noise_dbm],
     )
     .map_err(|e| e.to_string())?;
     for n in &s.nbrs {
@@ -125,6 +132,134 @@ pub fn set_removed(c: &Connection, id: &str, remove: bool, ts: u64) -> Result<()
     }
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub ts: u64,
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    /// When it was over; None while it lasts
+    pub over_ts: Option<u64>,
+}
+
+/// Keep what the operator is told: a new trouble, or the end of an open one
+pub fn add_news(c: &Connection, ts: u64, n: &crate::alerts::News) -> Result<(), String> {
+    if n.over {
+        c.execute("UPDATE alert SET over_ts = ?1 WHERE id = ?2 AND kind = ?3 AND over_ts IS NULL", params![ts as i64, n.id, n.kind])
+    } else {
+        c.execute("INSERT INTO alert (ts,id,kind,text) VALUES (?1,?2,?3,?4)", params![ts as i64, n.id, n.kind, n.text])
+    }
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// The newest alerts, and every one still open
+pub fn alerts(c: &Connection) -> Result<Vec<Alert>, String> {
+    let mut q = c
+        .prepare("SELECT ts,id,kind,text,over_ts FROM alert WHERE over_ts IS NULL OR rowid > (SELECT COALESCE(MAX(rowid),0) FROM alert) - 100 ORDER BY ts DESC, rowid DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = q
+        .query_map([], |r| {
+            Ok(Alert { ts: r.get::<_, i64>(0)? as u64, id: r.get(1)?, kind: r.get(2)?, text: r.get(3)?, over_ts: r.get::<_, Option<i64>>(4)?.map(|t| t as u64) })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// Close open alerts that no longer apply (the node was removed, the alert turned off)
+pub fn close_alerts(c: &Connection, ts: u64, still: &dyn Fn(&str, &str) -> bool) -> Result<bool, String> {
+    let mut any = false;
+    for a in alerts(c)?.into_iter().filter(|a| a.over_ts.is_none() && !still(&a.id, &a.kind)) {
+        any = true;
+        add_news(c, ts, &crate::alerts::News { id: a.id, kind: a.kind, over: true, text: String::new() })?;
+    }
+    Ok(any)
+}
+
+/// A node's usual noise: the middle of its readings of the last week, without the last hour.
+/// None with too few to say.
+pub fn usual_noise(c: &Connection, id: &str, now: u64) -> Option<i32> {
+    let mut q = c
+        .prepare("SELECT noise_dbm FROM status WHERE id = ?1 AND ts BETWEEN ?2 AND ?3 AND noise_dbm IS NOT NULL ORDER BY noise_dbm")
+        .ok()?;
+    let v: Vec<i32> = q.query_map(params![id, now as i64 - 7 * 86400, now as i64 - 3600], |r| r.get(0)).ok()?.filter_map(Result::ok).collect();
+    (v.len() >= 12).then(|| v[v.len() / 2])
+}
+
+/// One point of a graph: the average over `step` seconds
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct Point {
+    pub ts: u64,
+    pub v: f64,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct Graphs {
+    pub from: u64,
+    pub to: u64,
+    pub step: u64,
+    /// Volts
+    pub batt: Vec<Point>,
+    /// dBm
+    pub noise: Vec<Point>,
+}
+
+/// A node's battery and noise over the last `days`, in at most about 240 points each
+pub fn graphs(c: &Connection, id: &str, days: u32, now: u64) -> Result<Graphs, String> {
+    let from = now.saturating_sub(days as u64 * 86400);
+    let step = (days as u64 * 86400 / 240).max(300);
+    let points = |sql: &str| -> Result<Vec<Point>, String> {
+        let mut q = c.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![id, from as i64, now as i64, step as i64], |r| Ok(Point { ts: r.get::<_, i64>(0)? as u64, v: r.get(1)? }))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    };
+    Ok(Graphs {
+        from,
+        to: now,
+        step,
+        batt: points(
+            "SELECT t/?4*?4 + ?4/2, AVG(mv)/1000.0 FROM (
+               SELECT ts t, batt_mv mv FROM status WHERE id = ?1
+               UNION ALL SELECT ts - age_s, mv FROM batt WHERE id = ?1)
+             WHERE t BETWEEN ?2 AND ?3 AND mv > 0 GROUP BY t/?4 ORDER BY 1",
+        )?,
+        noise: points("SELECT ts/?4*?4 + ?4/2, AVG(noise_dbm) FROM status WHERE id = ?1 AND ts BETWEEN ?2 AND ?3 AND noise_dbm IS NOT NULL GROUP BY ts/?4 ORDER BY 1")?,
+    })
+}
+
+/// Every status reply as a table for a spreadsheet, oldest first
+pub fn csv(c: &Connection) -> Result<String, String> {
+    let mut q = c
+        .prepare(
+            "SELECT strftime('%Y-%m-%d %H:%M:%S', ts, 'unixepoch'), id, COALESCE(name,''), COALESCE(fw,''), COALESCE(role,''),
+               up_min, batt_mv, batt_pct, power_dbm, noise_dbm, COALESCE(cell,'') FROM status ORDER BY ts, rowid",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut out = String::from("time (UTC),node,name,firmware,role,up (min),battery (mV),battery (%),power (dBm),noise (dBm),location\r\n");
+    let mut rows = q.query([]).map_err(|e| e.to_string())?;
+    while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+        let mut f = Vec::new();
+        for i in 0..11 {
+            f.push(match r.get_ref(i).map_err(|e| e.to_string())? {
+                rusqlite::types::ValueRef::Integer(n) => n.to_string(),
+                rusqlite::types::ValueRef::Text(t) => cell(&String::from_utf8_lossy(t)),
+                _ => String::new(),
+            });
+        }
+        out.push_str(&f.join(","));
+        out.push_str("\r\n");
+    }
+    Ok(out)
+}
+
+/// Text from nodes comes over the air: a spreadsheet must not take it for a formula
+fn cell(t: &str) -> String {
+    let t = if t.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{t}") } else { t.to_string() };
+    if t.contains([',', '"', '\n', '\r']) { format!("\"{}\"", t.replace('"', "\"\"")) } else { t }
 }
 
 /// The noise at a node, exact only from a neighbour it hears weakly (SNR of 6 or less): the signal
@@ -219,6 +354,89 @@ mod tests {
         s.nbrs.pop();
         add_status(&c, 300, "air", &s).unwrap();
         assert_eq!(last_noise(&c, "A"), Some((200, -86)));
+    }
+
+    fn at(c: &Connection, ts: u64, id: &str, mv: u32, noise: Option<i32>) {
+        add_status(c, ts, "air", &RemoteStatus { id: id.into(), batt_mv: Some(mv), noise_dbm: noise, ..Default::default() }).unwrap();
+    }
+
+    #[test]
+    fn graphs_average_and_keep_gaps() {
+        let c = open(Path::new(":memory:")).unwrap();
+        let now = 10_000_200;
+        at(&c, now - 250, "A", 4000, Some(-110));
+        at(&c, now - 310, "A", 0, None);
+        at(&c, now - 86_000, "A", 3600, None);
+        at(&c, now - 3 * 86_400, "A", 3000, None);
+        at(&c, now - 250, "B", 1000, Some(-50));
+        // a broadcast heard late counts when it was sent
+        add_batt(&c, now, &BattReport { id: "A".into(), mv: Some(3800), pct: None, age_s: 40_000 }).unwrap();
+        let g = graphs(&c, "A", 1, now).unwrap();
+        assert_eq!(g.batt.iter().map(|p| p.v).collect::<Vec<_>>(), [3.6, 3.8, 4.0]);
+        assert!(g.batt[1].ts.abs_diff(now - 40_000) <= g.step);
+        assert_eq!(g.noise.iter().map(|p| p.v).collect::<Vec<_>>(), [-110.0]);
+        assert_eq!(graphs(&c, "A", 7, now).unwrap().batt[0].v, 3.0);
+        for i in 0..5000 {
+            at(&c, now - i * 120, "C", 4000, Some(-100));
+        }
+        let g = graphs(&c, "C", 7, now).unwrap();
+        assert!((200..=242).contains(&g.batt.len()), "{}", g.batt.len());
+    }
+
+    #[test]
+    fn usual_noise_needs_a_past() {
+        let c = open(Path::new(":memory:")).unwrap();
+        let now = 5_000_000;
+        for i in 0..11 {
+            at(&c, now - 4000 - i * 300, "A", 0, Some(-110));
+        }
+        assert_eq!(usual_noise(&c, "A", now), None);
+        for i in 0..4 {
+            at(&c, now - 60 * (i + 1), "A", 0, Some(-70));      // the trouble itself is not the usual
+            at(&c, now - 20_000 - i, "A", 0, Some(-80));
+        }
+        assert_eq!(usual_noise(&c, "A", now), Some(-110));
+    }
+
+    #[test]
+    fn alerts_open_and_close() {
+        let c = open(Path::new(":memory:")).unwrap();
+        let n = |id: &str, kind: &str, over| crate::alerts::News { id: id.into(), kind: kind.into(), over, text: format!("{id} {kind}") };
+        for (ts, id, k) in [(1, "A", "silent"), (2, "A", "battery"), (3, "B", "silent")] {
+            add_news(&c, ts, &n(id, k, false)).unwrap();
+        }
+        add_news(&c, 9, &n("A", "silent", true)).unwrap();
+        let l = alerts(&c).unwrap();
+        assert_eq!(l.iter().map(|a| (a.ts, a.over_ts)).collect::<Vec<_>>(), [(3, None), (2, None), (1, Some(9))]);
+        assert!(close_alerts(&c, 10, &|id, _| id != "B").unwrap());
+        assert!(!close_alerts(&c, 11, &|id, _| id != "B").unwrap());
+        assert_eq!(alerts(&c).unwrap()[0].over_ts, Some(10));
+    }
+
+    #[test]
+    fn a_table_for_a_spreadsheet() {
+        let c = open(Path::new(":memory:")).unwrap();
+        let s = RemoteStatus { id: "A1".into(), name: Some("=HYPERLINK(\"x\"),2".into()), batt_mv: Some(3900), noise_dbm: Some(-101), ..Default::default() };
+        add_status(&c, 86_400, "air", &s).unwrap();
+        let t = csv(&c).unwrap();
+        let l: Vec<_> = t.split("\r\n").collect();
+        assert_eq!(l[1], "1970-01-02 00:00:00,A1,\"'=HYPERLINK(\"\"x\"\"),2\",,,,3900,,,-101,");
+        assert_eq!(l[0].split(',').count(), 11);
+    }
+
+    #[test]
+    fn a_history_from_an_older_app_gets_the_noise() {
+        let p = std::env::temp_dir().join(format!("rlm-db-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        Connection::open(&p).unwrap().execute_batch("CREATE TABLE status (ts INTEGER NOT NULL, id TEXT NOT NULL, via TEXT NOT NULL, fw TEXT, up_min INTEGER, sf INTEGER, power_dbm INTEGER, batt_mv INTEGER, batt_pct INTEGER, role TEXT, ble INTEGER, name TEXT, cell TEXT); INSERT INTO status (ts,id,via,batt_mv) VALUES (50,'A','air',3700);").unwrap();
+        for _ in 0..2 {
+            let c = open(&p).unwrap();
+            at(&c, 60, "A", 3800, Some(-99));
+            assert_eq!(latest(&c).unwrap()[0].2.batt_mv, Some(3800));
+        }
+        for x in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{x}", p.display()));
+        }
     }
 
     #[test]

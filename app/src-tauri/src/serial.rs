@@ -200,6 +200,30 @@ pub fn read_node(port: &str) -> Result<NodeRead, String> {
     Ok(NodeRead { port: port.into(), node: console::parse(&raw), raw, millis: t0.elapsed().as_millis() as u64 })
 }
 
+/// A port opened to set a node up (`setup.rs`)
+pub struct Setup(Link);
+
+impl Setup {
+    pub fn open(port: &str) -> Result<Setup, String> {
+        let fam = list_ports()?.into_iter().find(|p| p.name == port).map(|p| p.family).ok_or_else(|| format!("{port} is not a supported board, or it was unplugged"))?;
+        let mut link = Link::open(port, fam)?;
+        let _ = link.drain(Duration::from_millis(300), Duration::from_millis(600));
+        let mut s = Setup(link);
+        crate::setup::Console::wake(&mut s)?;
+        Ok(s)
+    }
+}
+
+impl crate::setup::Console for Setup {
+    fn ask(&mut self, line: &str) -> Result<String, String> {
+        self.0.command(line)
+    }
+    fn wake(&mut self) -> Result<String, String> {
+        self.0.write(&[0xC0, 0xFF, 0xC0, 0x0A])?;
+        Ok(String::from_utf8_lossy(&self.0.drain(Duration::from_millis(400), Duration::from_secs(1))).into_owned())
+    }
+}
+
 /// A node's console, over USB or Bluetooth, held open for as long as the gateway runs.
 pub trait Conn: Send {
     fn write(&mut self, bytes: &[u8]) -> Result<(), String>;
