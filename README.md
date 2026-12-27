@@ -66,8 +66,12 @@ and Web Bluetooth need a Chromium browser).
 Flashed one of these? **[Tell me how it went](https://github.com/thatSFguy/reticulum-lora-mesh/issues/new?template=board_report.yml)**,
 also when it simply worked. I do not own every board, so your report is what moves it up this list.
 
-The RAK3401's amplifier turns the radio's 22 dBm into about 1 W, more than many regions allow with
-a gain antenna. Its power setting is what goes into the amplifier, so lower it if you need to.
+Two boards have an amplifier behind the radio, and their power setting is what goes **into** it:
+
+- **RAK3401:** 22 dBm comes out as about 1 W.
+- **Heltec V4:** 22 dBm comes out as about 28 dBm (0.6 W), and 10 dBm as about 22 dBm.
+
+That is more than many regions allow, above all with a gain antenna, so lower it if you need to.
 
 **2. Flash.** Open **<https://thatsfguy.github.io/reticulum-lora-mesh/>**.
 Pick your board and follow the two steps: ① connect the serial port (the page
@@ -293,9 +297,9 @@ Semtech **LR1110** (the radio HAL selects RadioLib's LR1110 class with
 `include/board_config.h`.
 
 The **ESP32-S3 targets** (Heltec V3, Heltec V4, XIAO ESP32-S3) have Bluetooth through NimBLE
-(`include/ble_compat.h`, the same PIN pairing as the nRF52 boards), and keep their settings on the ESP32 LittleFS. The Heltec's SX1262 sits
-behind a front-end module whose control lines differ between board revisions: **check it
-on first flash** (see the note in `include/board_config.h`).
+(`include/ble_compat.h`, the same PIN pairing as the nRF52 boards), and keep their settings on the ESP32 LittleFS. The Heltec V4's SX1262 sits
+behind an amplifier that differs between the V4.2 (GC1109) and the V4.3 (KCT8103L). The firmware finds
+out which one it is at start-up; `info` on the console shows it as `amp=`.
 
 The **LilyGo T-LoRa V2.1-1.6** is the weakest board here and an exception to the baseline in
 [CONTRIBUTING.md](CONTRIBUTING.md). Its SX1276 sends at 2 to 17 or 20 dBm (default 17). Its

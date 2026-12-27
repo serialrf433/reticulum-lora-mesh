@@ -97,11 +97,10 @@
 // (active-low) powers the OLED rail + LoRa antenna boost; the FEM is powered and
 // switched TX/RX in lockstep with the radio state (see radio_hal.cpp). Pins from
 // Meshtastic's heltec_v4 variant.
-//   *** The FEM TX/RX control is board-revision-specific (high-power GC1109 CPS on
-//   GPIO46 vs low-power KCT8103L CTX on GPIO5). Defaults below target the GC1109;
-//   verify on first flash — RF-switch/FEM wiring is the first suspect if the node
-//   comes up "radio: up" but never hears or is never heard. Override the LORA_FEM_*
-//   pins with -D build flags if your unit uses the KCT8103L population. ***
+//   The V4.2 has a GC1109, the V4.3 a KCT8103L; fem_power_up() finds out which, as MeshCore and
+//   Meshtastic do. The line to raise for transmitting differs: GPIO46 (CPS) on the GC1109, GPIO5
+//   (CTX) on the KCT8103L. DIO2 does the rest on both. With the wrong one a V4.3 transmits with
+//   its amplifier in receive mode: it hears well and is heard about 70 dB too weak.
 #  define LORA_SPI_NSS   8
 #  define LORA_DIO1      14   // SX1262 IRQ
 #  define LORA_NRST      12
@@ -126,6 +125,8 @@
 #  ifndef LORA_FEM_TX_EN
 #    define LORA_FEM_TX_EN     46
 #  endif
+#  define LORA_FEM_KCT_CTX     5
+#  define LORA_CURRENT_LIMIT_MA 140    // for the SX1262, as MeshCore sets it on this board
 
 // Screen: some V4s have the V3's 0.96" OLED (MeshCore's heltec_v4_oled pins), some a colour
 // screen, some none. Screen::begin() looks for the OLED at start-up and leaves it alone if

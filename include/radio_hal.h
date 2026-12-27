@@ -162,6 +162,7 @@ public:
     int32_t  min_ferr_hz()  const { return ferr_min_; }
     int32_t  max_ferr_hz()  const { return ferr_max_; }
     bool     tcxo() const         { return tcxo_; }
+    const char* amplifier() const;   // which front end was found, null on boards without one
     // Carrier correction of a radio on a plain crystal (freq_trim.h); 0 with a TCXO. The node
     // remembers it: set it before begin().
     int32_t  trim_hz() const      { return trim_.hz(); }
