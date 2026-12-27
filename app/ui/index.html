@@ -935,7 +935,8 @@ function portsChanged(list, atStart) {
   ports = list; renderPorts();
   const fresh = list.filter((p) => !known.has(p.name));
   known = new Set(list.map((p) => p.name));
-  if (busy || (gw && gw.running)) return;
+  // not while the app reconnects (it may be the gateway itself), nor behind the install window
+  if (busy || (gw && (gw.running || gw.retrying != null)) || $('#flashdlg').open) return;
   if (!atStart && fresh.length === 1) readUsb(fresh[0].name);   // a node just plugged in is read
 }
 // once map.js has loaded too: drawing needs it

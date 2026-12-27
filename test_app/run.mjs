@@ -235,6 +235,11 @@ const tests = {
     await emit(F.mesh({ running: false })); assert.match(await text('#gwbar'), /No gateway/); assert.ok(!await seen('#gwstop'));
     await emit(F.mesh()); assert.equal(await text('#gwstop'), 'Stop gateway');
   },
+  async 'a board plugged in is read, but not while the app reconnects or installs'() {
+    await fresh({ snap: F.nothing(), read: F.nodeRead({ node: F.info() }) }); await ev(`fake.plug(${JSON.stringify([F.port()])})`); await sleep(60); assert.equal((await calls('read_node')).length, 1);
+    await fresh({ snap: F.mesh({ running: false, retrying: 'it is not plugged in' }) }); await ev(`fake.plug(${JSON.stringify([F.port()])})`); await sleep(60); assert.deepEqual(await calls('read_node'), []);
+    await fresh({ snap: F.nothing(), ports: [F.port()] }); await press('Install firmware…'); await ev(`fake.plug(${JSON.stringify([F.port(), F.port({ name: 'COM8' })])})`); await sleep(60); assert.deepEqual(await calls('read_node'), []);
+  },
   // ---- alerts ----
   async 'alerts: counted while they last, read once, listed with their end'() {
     await fresh(); assert.equal(await text('#alertbtn'), 'Alerts'); await click('#alertbtn'); assert.match(await text('#alertlist'), /None so far/); await click('#alertclose');
