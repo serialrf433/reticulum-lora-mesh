@@ -329,6 +329,12 @@ const tests = {
     await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, board: 'heltec-v4-esp32s3' }) }) }); await click('#tab-fw'); await pickNode(NEAR);
     assert.match(await text('#rightbd'), /Heltec V4.*only by USB cable/); assert.ok(!await seen('#fwsend')); await pickNode(FAR); assert.ok(await seen('#fwsend'));
   },
+  async 'a node whose board is not known yet can be called a Heltec'() {
+    await fresh(); await click('#tab-fw'); await pickNode(NEAR); assert.match(await ev(`document.querySelector('#fwboard').textContent`), /Heltec V4.*T-Deck/);
+    await choose('#fwboard', 'heltec-v4-esp32s3'); assert.match(await text('#rightbd'), /Heltec V4.*only by USB cable/); assert.ok(!await seen('#fwsend'));
+    await pickNode(OLD); assert.ok(await seen('#fwsend')); await pickNode(NEAR); assert.ok(!await seen('#fwsend'), 'remembered');
+    await click('#fwother'); assert.ok(await seen('#fwsend')); assert.equal(await ev(`document.querySelector('#fwboard').value`), ''); assert.deepEqual(await calls('fw_start'), []);
+  },
   async 'a node read over USB can be updated, with its board already chosen'() {
     await fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })], read: F.nodeRead({ node: F.info({ board: 'heltec-v4-esp32s3' }) }) }); await press('Read'); await click('#readflash');
     assert.ok(!await seen('#readdlg')); assert.equal(await ev(`document.querySelector('#fl-board').value`), 'heltec-v4-esp32s3'); assert.ok(await enabled('#fl-go'));

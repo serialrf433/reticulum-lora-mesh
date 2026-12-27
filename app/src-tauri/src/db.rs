@@ -44,6 +44,10 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     if c.prepare("SELECT noise_dbm FROM status LIMIT 0").is_err() {
         c.execute_batch("ALTER TABLE status ADD COLUMN noise_dbm INTEGER").map_err(|e| e.to_string())?;
     }
+    // added in 0.2.6
+    if c.prepare("SELECT board FROM status LIMIT 0").is_err() {
+        c.execute_batch("ALTER TABLE status ADD COLUMN board TEXT").map_err(|e| e.to_string())?;
+    }
     Ok(c)
 }
 
@@ -51,9 +55,9 @@ pub fn open(path: &Path) -> Result<Connection, String> {
 pub fn add_status(c: &Connection, ts: u64, via: &str, s: &RemoteStatus) -> Result<(), String> {
     let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute(
-        "INSERT INTO status (ts,id,via,fw,up_min,sf,power_dbm,batt_mv,batt_pct,role,ble,name,cell,noise_dbm)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-        params![ts as i64, s.id, via, s.fw, s.up_min, s.sf, s.power_dbm, s.batt_mv, s.batt_pct, s.role, s.ble, s.name, s.cell, s.noise_dbm],
+        "INSERT INTO status (ts,id,via,fw,up_min,sf,power_dbm,batt_mv,batt_pct,role,ble,name,cell,noise_dbm,board)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        params![ts as i64, s.id, via, s.fw, s.up_min, s.sf, s.power_dbm, s.batt_mv, s.batt_pct, s.role, s.ble, s.name, s.cell, s.noise_dbm, s.board],
     )
     .map_err(|e| e.to_string())?;
     for n in &s.nbrs {
@@ -304,7 +308,8 @@ pub fn last_noise(c: &Connection, id: &str) -> Option<(u64, i32)> {
 pub fn latest(c: &Connection) -> Result<Vec<(u64, String, RemoteStatus)>, String> {
     let mut q = c
         .prepare(
-            "SELECT s.ts,s.via,s.id,s.fw,s.up_min,s.sf,s.power_dbm,s.batt_mv,s.batt_pct,s.role,s.ble,s.name,s.cell
+            "SELECT s.ts,s.via,s.id,s.fw,s.up_min,s.sf,s.power_dbm,s.batt_mv,s.batt_pct,s.role,s.ble,s.name,s.cell,
+                    (SELECT board FROM status b WHERE b.id = s.id AND b.board IS NOT NULL ORDER BY b.ts DESC LIMIT 1)
              FROM status s JOIN (SELECT id, MAX(ts) m FROM status GROUP BY id) l ON s.id = l.id AND s.ts = l.m",
         )
         .map_err(|e| e.to_string())?;
@@ -326,7 +331,7 @@ pub fn latest(c: &Connection) -> Result<Vec<(u64, String, RemoteStatus)>, String
                     name: r.get(11)?,
                     cell: r.get(12)?,
                     settings: None,   // not kept: shown from the newest reply only
-                    board: None,      // the page remembers it
+                    board: r.get(13)?, // the last it reported: not every reply says
                     noise_dbm: None,
                     nbrs: Vec::new(),
                 },
@@ -354,6 +359,32 @@ pub fn latest(c: &Connection) -> Result<Vec<(u64, String, RemoteStatus)>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_board_is_known_after_a_start() {
+        let c = open(Path::new(":memory:")).unwrap();
+        let s = RemoteStatus { id: "A".into(), board: Some("heltec-v4-esp32s3".into()), ..Default::default() };
+        add_status(&c, 100, "air", &s).unwrap();
+        add_status(&c, 200, "air", &RemoteStatus { board: None, ..s.clone() }).unwrap();
+        add_status(&c, 200, "air", &RemoteStatus { id: "B".into(), board: None, ..s }).unwrap();
+        let b: Vec<_> = latest(&c).unwrap().into_iter().map(|(ts, _, s)| (s.id, ts, s.board)).collect();
+        assert!(b.contains(&("A".into(), 200, Some("heltec-v4-esp32s3".into()))) && b.contains(&("B".into(), 200, None)));
+    }
+
+    #[test]
+    fn an_older_history_gets_the_new_columns() {
+        let p = std::env::temp_dir().join(format!("rlm-old-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE status (ts INTEGER NOT NULL, id TEXT NOT NULL, via TEXT NOT NULL, fw TEXT, up_min INTEGER, sf INTEGER, power_dbm INTEGER, batt_mv INTEGER, batt_pct INTEGER, role TEXT, ble INTEGER, name TEXT, cell TEXT);
+            INSERT INTO status (ts,id,via,name) VALUES (5,'A','air','Ridge');").unwrap();
+        drop(c);
+        for _ in 0..2 {
+            let l = latest(&open(&p).unwrap()).unwrap();
+            assert_eq!((l.len(), l[0].2.name.as_deref(), l[0].2.board.as_deref()), (1, Some("Ridge"), None));
+        }
+        let _ = std::fs::remove_file(&p);
+    }
 
     #[test]
     fn remembers_the_last_exact_noise() {

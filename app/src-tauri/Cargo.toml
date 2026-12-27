@@ -1,6 +1,6 @@
 [package]
 name = "rlm-desktop"
-version = "0.2.5"
+version = "0.2.6"
 description = "Set up and look after an RLM mesh"
 edition = "2021"
 publish = false

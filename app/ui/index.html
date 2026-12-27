@@ -822,9 +822,11 @@ function renderFw() {
   if (!v) { R.innerHTML = '<div class="empty">Choose the node to update in the list.</div>'; fwKey = null; return; }
   // the form is drawn again only when the target changes, so a chosen file is kept
   const said = v.status && v.status.board, radio = said && FW_BOARDS.some((x) => x[0] === said);
-  if (OTHER_BOARDS.some((x) => x[0] === said) && !(f && f.target === v.id)) {
+  const cable = said || fwBoardOf[v.id];   // as it reported it, else as chosen here
+  if (OTHER_BOARDS.some((x) => x[0] === cable) && !(f && f.target === v.id)) {
     R.innerHTML = `<h3>${names[v.id] ? esc(names[v.id]) : esc(shortId(v.id))}</h3><div class="id muted">${esc(v.id)}</div>
-      <p>This is a <b>${esc(boardLabel(said))}</b>. It cannot be updated by radio, only by USB cable: plug it into this computer, then press "Install firmware…" on the left, under "By USB cable".</p>`;
+      <p>This is a <b>${esc(boardLabel(cable))}</b>${said ? '' : ' (chosen here; <button class="link" id="fwother">choose another board</button>)'}. It cannot be updated by radio, only by USB cable: plug it into this computer, then press "Install firmware…" on the left, under "By USB cable".</p>`;
+    const o = $('#fwother'); if (o) o.onclick = () => { delete fwBoardOf[v.id]; localStorage.setItem('fwboard', JSON.stringify(fwBoardOf)); renderFw(); };
     fwKey = null; return;
   }
   if (said && radio && fwBoardOf[v.id] !== said) { fwBoardOf[v.id] = said; localStorage.setItem('fwboard', JSON.stringify(fwBoardOf)); }
@@ -838,7 +840,7 @@ function renderFw() {
         at the default radio settings, and the channel is busy for that time: the gateway asks no status questions meanwhile.
         Tried on hardware over one hop, on the Pro Micro only.</p>
       <div class="frow"><span class="lab">Image for</span>
-        <select id="fwboard"${said ? ' disabled' : ''}><option value="">Choose its board…</option>${FW_BOARDS.map(([k, n]) => `<option value="${k}"${k === b ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>
+        <select id="fwboard"${said ? ' disabled' : ''}><option value="">Choose its board…</option><optgroup label="By radio">${FW_BOARDS.map(([k, n]) => `<option value="${k}"${k === b ? ' selected' : ''}>${esc(n)}</option>`).join('')}</optgroup><optgroup label="By USB cable only">${OTHER_BOARDS.map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join('')}</optgroup></select>
         <span class="note" id="fwver">${fwVer ? `newest build: ${esc(fwVer)}` : ''}</span></div>
       <div class="frow"><span class="lab">or a file</span><input type="file" id="fwfile" accept=".bin"></div>
       <p class="note">${said ? `The node reports its board: <b>${esc(boardLabel(said))}</b>.${radio ? '' : ' There is no image for it here that can be sent by radio.'}`
@@ -849,7 +851,12 @@ function renderFw() {
     </div>`;
     fwKey = v.id + (said || '');
     $('#fwsend').onclick = fwSend;
-    $('#fwboard').onchange = $('#fwfile').onchange = () => renderFw();
+    $('#fwfile').onchange = () => renderFw();
+    $('#fwboard').onchange = () => {
+      const b = $('#fwboard').value;
+      if (OTHER_BOARDS.some((x) => x[0] === b)) { fwBoardOf[v.id] = b; localStorage.setItem('fwboard', JSON.stringify(fwBoardOf)); }
+      renderFw();
+    };
     $('#fwstop').onclick = () => invoke('fw_stop');
     $('#fwgo').onclick = () => { $('#fwgotxt').innerHTML = `On <b>${names[v.id] ? esc(names[v.id]) : esc(shortId(v.id))}</b>: ${esc(gw.fw && gw.fw.image || '')}.`; 
       const st = v.status || {};   // the restart itself is safe on a low battery; a node that then dies looks like a failed update
