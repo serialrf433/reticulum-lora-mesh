@@ -54,7 +54,8 @@ that don't show up at compile time. So the rule is simple:
   FEM/RF-switch, sleep) so the gaps are on the record. The
   [pull request template](.github/PULL_REQUEST_TEMPLATE.md) walks through this.
 - **What a board PR contains:** a variant under `variants/` + an `include/board_config.h`
-  block + a `platformio.ini` env. The radio HAL is the only chip-specific seam — keep the
+  block + a `platformio.ini` env + a line in `test_radio/test.cpp` with the radio set-up that
+  MeshCore or Meshtastic uses for it. The radio HAL is the only chip-specific seam — keep the
   change confined to that seam and the board glue.
 
 ## Board names
@@ -82,6 +83,7 @@ core; if you think it does, open a bug first so we can keep the seam clean.
 ## Run the tests before you push
 
 - `pio test -e native` — the portable routing/codec/ARQ/SAR core.
+- `bash test_radio/run.sh` — the radio set-up of every board, against a simulated radio.
 - `cd controller && go test ./...` — the Go control plane.
 - CI runs the build matrix in [`.github/workflows/build.yml`](.github/workflows/build.yml).
 

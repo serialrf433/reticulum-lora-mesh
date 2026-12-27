@@ -55,7 +55,7 @@ and Web Bluetooth need a Chromium browser).
 | LilyGo T-LoRa V2.1-1.6 | tested on the bench |
 | Seeed Wio Tracker L1 / L1 Pro (not the L1 Pro 1W, a different board) | run by its contributor |
 | Seeed SenseCAP T1000-E | little hardware time: **reports welcome** |
-| Heltec V4 | little hardware time, Bluetooth not tried: **reports welcome** |
+| Heltec V4 (V4.2 and V4.3) | V4.3 tested on the bench, Bluetooth included; V4.2: **reports welcome** |
 | Heltec V3 | new, pins checked against MeshCore's: **first report wanted** |
 | WHY2025 badge (ESP32-C6, after the radio mod) | starts and sets up its radio (first report); not yet heard by a second node |
 | LilyGo T-Deck / T-Deck Plus, with a [messenger](deck/README.md) on its screen | experimental: messages both ways and pictures received on a T-Deck. Battery life and the Plus not tested yet: **reports welcome** |
