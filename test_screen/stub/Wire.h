@@ -6,8 +6,9 @@ struct Bus {
     uint32_t cost_us = 200;         // for one message
     int slow_messages = -1;         // so many are slow (1 s), -1: cost_us counts
     bool cut_off = false;           // the pins were taken from the running bus: each message waits a second
+    int fails_after = -1;           // the bus hangs from this message on
     bool open = false; int messages = 0, after_end = 0;
-    void message() { messages++; if (!open) after_end++; if (slow_messages > 0) { slow_messages--; clock_us += 1000000; } else if (cut_off) clock_us += 1000000; else clock_us += cost_us; }
+    void message() { messages++; if (fails_after >= 0 && messages > fails_after) cost_us = 1000000; if (!open) after_end++; if (slow_messages > 0) { slow_messages--; clock_us += 1000000; } else if (cut_off) clock_us += 1000000; else clock_us += cost_us; }
 };
 extern Bus bus;
 struct TwoWire {

@@ -21,10 +21,13 @@ int main() {
     { // the Heltec V4 that took two minutes: every message takes a second
         Bus b; b.cost_us = 1000000; fresh(b); Screen s; s.begin(); s.message("RLM", "1"); picture(s); CHECK(!s.present()); CHECK(millis() < 5000);
     }
+    for (int n = 0; n < 90; n++) { // a bad contact: the bus fails at any point of the start
+        Bus b; b.fails_after = n; fresh(b); Screen s; s.begin(); s.message("RLM", "1"); picture(s); CHECK(!s.present()); CHECK(millis() < 5000);
+    }
     { // the bus fails while the node runs: the screen is dropped, after two rows
         fresh({}); Screen s; s.begin(); s.message("RLM", "1"); bus.cost_us = 1000000; const uint32_t t = millis();
         for (int i = 0; i < 20; i++) picture(s);
-        CHECK(!s.present()); CHECK(millis() - t < 15000); CHECK(bus.after_end == 0);
+        CHECK(!s.present()); CHECK(millis() - t < 3000); CHECK(bus.after_end == 0);
     }
     { // held up once, by a write to the flash: the screen stays
         fresh({}); Screen s; s.begin(); bus.slow_messages = 1; picture(s); CHECK(s.present()); picture(s); CHECK(s.is_on());

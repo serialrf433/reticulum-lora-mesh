@@ -77,9 +77,11 @@ public:
 #endif
         g_.setBusClock(400000);
         g_.setI2CAddress(AGN_SCREEN_ADDR << 1);
+        slow() = 0;
+        g_.getU8x8()->byte_cb = guarded;
         g_.begin();
         g_.setContrast(60);
-        if (!answers(AGN_SCREEN_ADDR)) give_up();
+        if (slow() >= 2 || !answers(AGN_SCREEN_ADDR)) give_up();
     }
     bool present() const { return present_; }
     // Two lines at once, e.g. at start-up or when the radio fails.
@@ -106,21 +108,27 @@ public:
 private:
     static const uint8_t NOBODY = 0x08;               // an address no part on these boards has
     static const uint32_t SLOW_MS = 40;               // an answer takes well under 1 ms
-    static const uint32_t SLOW_ROW_MS = 100;          // one row takes about 3 ms, 12 on a slow bus
 
     static bool answers(uint8_t addr) {
         const uint32_t t = millis();
         Wire.beginTransmission(addr);
         return Wire.endTransmission() == 0 && millis() - t < SLOW_MS;
     }
-    // A screen whose bus hangs costs a second for each message (seen on a Heltec V4: two minutes
-    // to start, then 8 s for each picture, with the radio waiting). Do without it instead. Two
-    // slow rows in a row, as a write to the flash can hold up one.
-    void send_row() {
+    // A bus that hangs costs a second for each message. Seen on a Heltec V4 with a bad contact in
+    // the clock line: two minutes to start, then 8 s for each picture, with the radio waiting. After
+    // two such messages in a row nothing more is sent, not even the rest of the set-up. One may be
+    // slow: a write to the flash can hold it up.
+    static uint8_t& slow() { static uint8_t n = 0; return n; }
+    static uint8_t guarded(u8x8_t* u, uint8_t msg, uint8_t n, void* p) {
+        if (slow() >= 2) return 1;
         const uint32_t t = millis();
+        const uint8_t r = u8x8_byte_arduino_hw_i2c(u, msg, n, p);
+        if (msg == U8X8_MSG_BYTE_END_TRANSFER) slow() = millis() - t >= SLOW_MS ? slow() + 1 : 0;
+        return r;
+    }
+    void send_row() {
         g_.updateDisplayArea(0, row_++, 16, 1);
-        slow_ = millis() - t >= SLOW_ROW_MS ? slow_ + 1 : 0;
-        if (slow_ >= 2) { give_up(); row_ = 8; }
+        if (slow() >= 2) { give_up(); row_ = 8; }
     }
     // No (usable) screen: let go of the pins. The reset pin goes low: on a Heltec V4 with a
     // colour screen instead of the OLED it is the backlight, which would stay lit.
@@ -133,6 +141,6 @@ private:
     }
     ScreenDriver g_{U8G2_R0, U8X8_PIN_NONE, AGN_SCREEN_SCL, AGN_SCREEN_SDA};
     bool present_ = false, on_ = true;
-    uint8_t row_ = 8, slow_ = 0;
+    uint8_t row_ = 8;
 };
 #endif
