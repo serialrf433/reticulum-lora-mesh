@@ -3,7 +3,7 @@
 [![build](https://github.com/thatSFguy/reticulum-lora-mesh/actions/workflows/build.yml/badge.svg)](https://github.com/thatSFguy/reticulum-lora-mesh/actions/workflows/build.yml)
 [![release](https://img.shields.io/github/v/release/thatSFguy/reticulum-lora-mesh)](https://github.com/thatSFguy/reticulum-lora-mesh/releases/latest)
 [![status: alpha](https://img.shields.io/badge/status-alpha-blue)](#project-status)
-MIT licensed.
+[![license: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
 - **[Flash and set up a node](https://thatsfguy.github.io/reticulum-lora-mesh/)**: the RLM web page, nothing to install
 - **[Send messages](https://thatsfguy.github.io/reticulum-webclient/)**: the Reticulum web client, in the browser
@@ -552,3 +552,10 @@ queue.
   both directions at once is slow; FCC dwell time on the fixed 906.625 MHz channel is
   not handled.
 - **Not planned**: a signed route override.
+
+## License
+
+[AGPL-3.0-only](LICENSE), Copyright (c) 2026 thatSFguy. You may use, change and share RLM, also
+commercially. If you distribute it, changed or not, or let others use a changed version over a network,
+you have to offer them its source code under the same license. Parts made by others keep their own license, see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -1,7 +1,7 @@
 # Contributing
 
 The goal of this project is Reticulum over LoRa. It is a one-person project, built for my own
-mesh first and shared under the MIT license so others can use, fork and build on it.
+mesh first and shared under the AGPL-3.0 so others can use, fork and build on it.
 
 ## What helps most
 
@@ -86,4 +86,4 @@ core; if you think it does, open a bug first so we can keep the seam clean.
 - CI runs the build matrix in [`.github/workflows/build.yml`](.github/workflows/build.yml).
 
 No formal CLA. By contributing, you agree your contributions are licensed under the
-repository's [MIT License](LICENSE). Be kind; assume good faith.
+repository's [AGPL-3.0-only license](LICENSE). Be kind; assume good faith.
