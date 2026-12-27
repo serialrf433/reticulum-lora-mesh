@@ -29,7 +29,7 @@ macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the co
   runs it on trial. About 35 minutes, during which the gateway asks no status questions. A
   node read directly over USB or Bluetooth is shown in a pop-up.
 - **Mobile nodes** are carried around: the map does not ask for their place, shows roughly which node
-  they are near, and never estimates others from them. The T-Deck and T1000-E are mobile unless you
+  they are near, and never estimates others from them, and being silent raises no alert. The T-Deck and T1000-E are mobile unless you
   say otherwise; any node can be marked in its details or in the map's "Not placed" list.
 - **Remove a node** that is gone from the list (its details, at the bottom). Only in this app; its
   history is kept, and "show again" below the list brings it back.

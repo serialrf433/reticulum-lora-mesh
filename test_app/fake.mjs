@@ -60,11 +60,12 @@ export const BACKEND = `(() => {
   addEventListener('securitypolicyviolation', e => setTimeout(() => { throw new Error('blocked by the page\\'s security rules: ' + e.violatedDirective + ' ' + e.sample + ' ' + e.blockedURI); }));
   const strict = (o, at) => { if (!o || typeof o !== 'object') return o;
     if (Array.isArray(o)) return o.map((x, i) => strict(x, at + '[]'));
-    const dict = at.endsWith('.nodes') || at.endsWith('.removed') || at === 'placed', c = {}; for (const k in o) c[k] = strict(o[k], at + '.' + (dict ? '*' : k));
+    const dict = at.endsWith('.nodes') || at.endsWith('.removed') || at === 'placed' || at === 'mobile', c = {}; for (const k in o) c[k] = strict(o[k], at + '.' + (dict ? '*' : k));
     return dict ? c : new Proxy(c, { get(t, k) { if (typeof k === 'symbol' || k in t || k === 'toJSON' || k === 'then') return t[k]; throw new Error('the page reads ' + at + '.' + k + ', which the app does not send'); } }); };
-  const b = window.fake = { conf: null, alerts: [], graphs: null, update: null, done: null, calls: [], snap: null, ports: [], placed: {}, ble: [], read: null, fail: {}, on: {},
+  const b = window.fake = { conf: null, alerts: [], graphs: null, update: null, done: null, calls: [], snap: null, ports: [], placed: {}, mobile: {}, ble: [], read: null, fail: {}, on: {},
     emit(snap) { b.snap = snap; b.on.gateway({ payload: strict(snap, 'snapshot') }); }, plug(p) { b.ports = p; b.on['ports-changed']({ payload: strict(p, 'port') }); } };
   const answer = { gateway_state: () => strict(b.snap, 'snapshot'), list_ports: () => strict(b.ports, 'port'), placed_list: () => strict(b.placed, 'placed'),
+    mobile_list: () => strict(b.mobile, 'mobile'), node_mobile: a => { b.mobile[a.id] = a.mobile; },
     place_node: a => { if (a.lat == null) delete b.placed[a.id]; else b.placed[a.id] = { lat: a.lat, lon: a.lon, ts: 1 }; },
     node_remove: a => { const s = b.snap; if (a.remove) { (b.gone ||= {})[a.id] = s.nodes[a.id]; delete s.nodes[a.id]; s.removed[a.id] = 1; } else { s.nodes[a.id] = b.gone[a.id]; delete s.removed[a.id]; } },
     alerts_list: () => strict(b.alerts, 'alert'), settings_get: () => strict(b.conf, 'conf'), settings_set: a => { b.conf = a.value; }, update_check: () => strict(b.update, 'update'),

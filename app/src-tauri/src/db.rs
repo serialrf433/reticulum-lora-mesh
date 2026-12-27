@@ -33,6 +33,8 @@ pub fn open(path: &Path) -> Result<Connection, String> {
            id TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, ts INTEGER NOT NULL);
          -- nodes the operator took off the list, and when; their history is kept
          CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY, ts INTEGER NOT NULL);
+         -- nodes the operator called mobile (1) or fixed (0); others go by their board (`alerts.rs`)
+         CREATE TABLE IF NOT EXISTS mobile (id TEXT PRIMARY KEY, mobile INTEGER NOT NULL);
          -- troubles told to the operator (`alerts.rs`); id '' = the gateway connection
          CREATE TABLE IF NOT EXISTS alert (
            ts INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, over_ts INTEGER);",
@@ -114,6 +116,17 @@ pub fn place(c: &Connection, id: &str, pos: Option<(f64, f64)>, ts: u64) -> Resu
     }
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+/// What the operator said about nodes being carried around
+pub fn mobile(c: &Connection) -> Result<std::collections::BTreeMap<String, bool>, String> {
+    let mut q = c.prepare("SELECT id, mobile FROM mobile").map_err(|e| e.to_string())?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+pub fn set_mobile(c: &Connection, id: &str, mobile: bool) -> Result<(), String> {
+    c.execute("INSERT OR REPLACE INTO mobile (id,mobile) VALUES (?1,?2)", params![id, mobile]).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// The nodes taken off the list, and when

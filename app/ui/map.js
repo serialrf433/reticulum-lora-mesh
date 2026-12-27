@@ -24,7 +24,8 @@ function showMap(on) {
   $('#leftbd').hidden = on; $('#mapwrap').hidden = !on;
   document.querySelectorAll('#netmode button').forEach((b) => b.classList.toggle('on', b.dataset.m === netMode));
 }
-async function loadPlaced() { try { placed = await invoke('placed_list'); } catch (e) { placed = {}; } }
+let mobileSet = {};              // id -> true (mobile) or false (fixed), as the operator said
+async function loadPlaced() { try { [placed, mobileSet] = await Promise.all([invoke('placed_list'), invoke('mobile_list')]); } catch (e) { placed = {}; mobileSet = {}; } }
 if (invoke) loadPlaced().then(render);
 
 // ---- geometry: Web Mercator, world 0..1 ----
@@ -123,10 +124,9 @@ const LINK = {
 };
 
 // ---- mobile nodes: carried around, so never placed and no fixed point for estimating others ----
-const CARRIED = ['lilygo-tdeck-esp32s3', 'seeed-t1000e-nrf52840'];   // mobile unless said otherwise
-const mobileSet = JSON.parse(localStorage.getItem('mobile') || '{}');
+const CARRIED = ['lilygo-tdeck-esp32s3', 'seeed-t1000e-nrf52840'];   // mobile unless said otherwise; the same list as in alerts.rs
 function isMobile(id) { const s = gw && gw.nodes[id] && gw.nodes[id].status; return mobileSet[id] ?? CARRIED.includes(s && s.board); }
-function setMobile(id, on) { mobileSet[id] = on; localStorage.setItem('mobile', JSON.stringify(mobileSet)); }
+async function setMobile(id, on) { try { await invoke('node_mobile', { id, mobile: on }); mobileSet[id] = on; } catch (e) { alert(e); } render(); }
 
 // ---- where each node is ----
 function positions() {
@@ -177,7 +177,7 @@ function mapLine(v) {
 }
 function bindMapLine(v) {
   const p = $('#mapplace'); if (p) p.onclick = () => startPlacing(v.id);
-  const mo = $('#mapmobile'); if (mo) mo.onclick = () => { setMobile(v.id, !isMobile(v.id)); render(); };
+  const mo = $('#mapmobile'); if (mo) mo.onclick = () => setMobile(v.id, !isMobile(v.id));
   const sn = $('#mapsend'); if (sn) sn.onclick = () => { const c = cellOf(placed[v.id]); if (c) send('loc', c); };
   const u = $('#mapunplace'); if (u) u.onclick = async () => { await invoke('place_node', { id: v.id, lat: null, lon: null }); await loadPlaced(); setKey = null; render(); };
 }
@@ -232,7 +232,7 @@ async function dropAt(id, lat, lon, at, centre) {
 async function place(lat, lon, centre) {
   const id = placing;
   try { await invoke('place_node', { id, lat, lon }); } catch (e) { alert(e); return; }
-  if (isMobile(id)) setMobile(id, false);   // placed by hand: it stays there
+  if (isMobile(id)) await setMobile(id, false);   // placed by hand: it stays there
   await loadPlaced();
   if (centre) { const [x, y] = merc(lat, lon); mapView.cx = x; mapView.cy = y; if (mapView.scale < 256 * 2 ** 12) mapView.scale = 256 * 2 ** 13; saveView(); }
   selected = id; stopPlacing();
@@ -381,7 +381,7 @@ function drawMap() {
       <button data-mobile="${esc(v.id)}" title="It is carried around: do not ask for its place">Mobile</button></span></div>`).join('') : '';
   $('#tray').hidden = !!placing;
   $('#tray').querySelectorAll('button[data-place]').forEach((b) => b.onclick = () => startPlacing(b.dataset.place));
-  $('#tray').querySelectorAll('button[data-mobile]').forEach((b) => b.onclick = () => { setMobile(b.dataset.mobile, true); render(); });
+  $('#tray').querySelectorAll('button[data-mobile]').forEach((b) => b.onclick = () => setMobile(b.dataset.mobile, true));
   renderLegend(pos, ls);
   if (needFit && fitMap(pos)) drawMap();   // now the overlays have their size
 }

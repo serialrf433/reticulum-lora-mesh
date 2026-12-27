@@ -358,13 +358,18 @@ const tests = {
     const near = { [GW]: { lat: 37.8, lon: -122.4, ts: 1 } }, tray = id => ev(`!!document.querySelector('#tray [data-place="${id}"]')`);
     await fresh({ placed: near }); await press('Map'); assert.ok(await tray(NEAR)); await click(`#tray [data-mobile="${NEAR}"]`); assert.ok(!await tray(NEAR)); assert.ok(await tray(FAR));
     await ev(`selected = '${NEAR}'; setKey = null; render()`); assert.match(await text('#dinfo'), /On the map mobile, now near/); assert.deepEqual(await calls('place_node'), []);
-    assert.equal(await ev(`JSON.parse(localStorage.getItem('mobile'))['${NEAR}']`), true, 'kept for the next start');
+    assert.deepEqual(await calls('node_mobile'), [{ id: NEAR, mobile: true }]);
     await click('#mapmobile'); assert.ok(await tray(NEAR)); assert.match(await text('#dinfo'), /estimated/);
     // a carried board is mobile by itself, until it is placed
     await emit(withNode(NEAR, { status: F.status({ id: NEAR, board: 'lilygo-tdeck-esp32s3' }) })); await ev(`delete mobileSet['${NEAR}']; render()`); assert.ok(!await tray(NEAR)); assert.match(await text('#dinfo'), /On the map mobile/);
     await ev(`startPlacing('${NEAR}')`); await type('#placell', '37.81, -122.41'); await click('#placeset'); await sleep(60); assert.match(await text('#dinfo'), /placed by you/);
+    assert.deepEqual((await calls('node_mobile')).at(-1), { id: NEAR, mobile: false });
     // marked mobile again, its old place counts neither for itself nor for estimating others
     await click('#mapmobile'); assert.match(await text('#dinfo'), /On the map mobile/); assert.ok(!await ev(`Object.values(positions()).some(p => (p.from || []).some(f => f.id === '${NEAR}'))`)); assert.notEqual(await ev(`positions()['${NEAR}']?.kind`), 'placed');
+  },
+  async 'what was said about mobile nodes is there after a start'() {
+    await fresh({ mobile: { [NEAR]: true, [FAR]: false } }); await press('Map'); assert.ok(!await seen(`#tray [data-place="${NEAR}"]`)); assert.ok(await seen(`#tray [data-place="${FAR}"]`));
+    await fresh({ fail: { node_mobile: 'The disk is full' } }); await ev(`window.alert = (t) => { window.told = String(t); }`); await press('Map'); await click(`#tray [data-mobile="${NEAR}"]`); assert.equal(await ev('window.told'), 'The disk is full'); assert.ok(await seen(`#tray [data-place="${NEAR}"]`));
   },
   async 'a location is picked on the map and only then sent'() {
     await fresh({ placed: { [GW]: { lat: 37.8, lon: -122.4, ts: 1 } } }); await pickNode(NEAR); await click('#locpick'); assert.ok(await seen('#placing'));

@@ -5,7 +5,7 @@
 //! the computer slept or a firmware image kept the channel, must not raise an alarm.
 
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::gateway::{NodeView, Snapshot};
 use crate::settings::Settings;
@@ -62,6 +62,15 @@ fn name(v: &NodeView) -> String {
     v.status.as_ref().and_then(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| v.id.chars().take(8).collect())
 }
 
+/// Boards that are carried around: mobile unless the operator says otherwise. The same list as in map.js.
+pub const CARRIED: [&str; 2] = ["lilygo-tdeck-esp32s3", "seeed-t1000e-nrf52840"];
+
+/// The mobile nodes: switched off and out of range as a matter of course, so never "silent"
+pub fn mobile(s: &Snapshot, said: &BTreeMap<String, bool>) -> BTreeSet<String> {
+    let by_board = |v: &NodeView| v.status.as_ref().and_then(|s| s.board.as_deref()).is_some_and(|b| CARRIED.contains(&b));
+    s.nodes.values().filter(|v| said.get(&v.id).copied().unwrap_or_else(|| by_board(v))).map(|v| v.id.clone()).collect()
+}
+
 fn heard(v: &NodeView) -> u64 {
     let b = v.batt.as_ref().zip(v.batt_ts).map_or(0, |(b, ts)| ts.saturating_sub(b.age_s as u64));
     v.status_ts.unwrap_or(0).max(b)
@@ -86,7 +95,7 @@ impl Watch {
     }
 
     /// `wanted`: the operator wants a gateway. `usual`: a node's usual noise, when known.
-    pub fn check(&mut self, s: &Snapshot, cfg: &Settings, wanted: bool, usual: &dyn Fn(&str) -> Option<i32>, now: u64) -> Vec<News> {
+    pub fn check(&mut self, s: &Snapshot, cfg: &Settings, mobile: &BTreeSet<String>, wanted: bool, usual: &dyn Fn(&str) -> Option<i32>, now: u64) -> Vec<News> {
         let mut out = Vec::new();
         let passed = now.saturating_sub(self.last);
         self.last = now;
@@ -94,7 +103,7 @@ impl Watch {
         self.active.retain(|(id, kind), _| {
             !s.removed.contains_key(id)
                 && match kind.as_str() {
-                    SILENT => cfg.alert_silent,
+                    SILENT => cfg.alert_silent && !mobile.contains(id),
                     BATT => cfg.alert_batt,
                     NOISE => cfg.alert_noise,
                     _ => true,
@@ -132,7 +141,7 @@ impl Watch {
         for v in s.nodes.values() {
             let n = name(v);
             let h = heard(v);
-            if cfg.alert_silent && !v.is_gateway && h > 0 {
+            if cfg.alert_silent && !v.is_gateway && !mobile.contains(&v.id) && h > 0 {
                 let quiet = now.saturating_sub(h);
                 let asked = v.missed_in_row >= MISSED;
                 let unreachable = v.hops.is_none() && quiet < GONE_BEFORE;
@@ -183,6 +192,7 @@ mod tests {
         s: Snapshot,
         w: Watch,
         cfg: Settings,
+        said: BTreeMap<String, bool>,
         now: u64,
         wanted: bool,
     }
@@ -191,7 +201,7 @@ mod tests {
             let mut s = Snapshot { running: true, ..Default::default() };
             let st = RemoteStatus { id: "A".into(), name: Some("Ridge".into()), batt_mv: Some(3900), batt_pct: Some(70), noise_dbm: Some(-110), ..Default::default() };
             s.nodes.insert("A".into(), NodeView { id: "A".into(), status: Some(st), status_ts: Some(T0), hops: Some(1), ..Default::default() });
-            Mesh { s, w: Watch::default(), cfg: Settings::default(), now: T0, wanted: true }
+            Mesh { s, w: Watch::default(), cfg: Settings::default(), said: BTreeMap::new(), now: T0, wanted: true }
         }
         fn node(&mut self) -> &mut NodeView {
             self.s.nodes.get_mut("A").unwrap()
@@ -211,7 +221,7 @@ mod tests {
                         v.missed_in_row += 1;
                     }
                 }
-                out.extend(self.w.check(&self.s, &self.cfg, self.wanted, &|_| Some(-110), now).into_iter().map(|n| n.text));
+                out.extend(self.w.check(&self.s, &self.cfg, &mobile(&self.s, &self.said), self.wanted, &|_| Some(-110), now).into_iter().map(|n| n.text));
             }
             out
         }
@@ -224,6 +234,39 @@ mod tests {
         assert!(m.pass(25, false).is_empty(), "not yet");
         assert_eq!(m.pass(120, false), ["Ridge has not been heard for 30 minutes."]);
         assert_eq!(m.pass(60, true), ["Ridge answers again."]);
+    }
+
+    #[test]
+    fn a_mobile_node_is_never_silent_but_its_battery_counts() {
+        let mut m = Mesh::new();
+        m.said.insert("A".into(), true);
+        assert!(m.pass(240, false).is_empty());
+        m.node().status.as_mut().unwrap().batt_pct = Some(15);
+        assert_eq!(m.pass(10, true), ["Ridge: the battery is down to 15% (3.90 V)."]);
+        // a carried board is mobile by itself, unless the operator says it stays
+        let mut m = Mesh::new();
+        m.node().status.as_mut().unwrap().board = Some(CARRIED[0].into());
+        assert!(m.pass(240, false).is_empty());
+        m.said.insert("A".into(), false);
+        assert_eq!(m.pass(10, false).len(), 1);
+        // called mobile while it is silent: closed without "answers again"
+        m.said.insert("A".into(), true);
+        assert!(m.pass(60, true).is_empty());
+    }
+
+    #[test]
+    fn what_was_said_is_kept() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        crate::db::set_mobile(&c, "A", true).unwrap();
+        crate::db::set_mobile(&c, "A", false).unwrap();
+        crate::db::set_mobile(&c, "B", true).unwrap();
+        assert_eq!(crate::db::mobile(&c).unwrap(), BTreeMap::from([("A".to_string(), false), ("B".to_string(), true)]));
+    }
+
+    #[test]
+    fn the_page_has_the_same_carried_boards() {
+        let line = include_str!("../../ui/map.js").lines().find(|l| l.starts_with("const CARRIED")).unwrap();
+        assert_eq!(line.split('\'').skip(1).step_by(2).collect::<Vec<_>>(), CARRIED);
     }
 
     #[test]
@@ -325,7 +368,7 @@ mod tests {
         m.pass(60, false);
         m.s.removed.insert("A".into(), 1);
         let v = m.s.nodes.remove("A").unwrap();
-        assert!(m.w.check(&m.s, &m.cfg, true, &|_| None, m.now + 10).is_empty());
+        assert!(m.w.check(&m.s, &m.cfg, &BTreeSet::new(), true, &|_| None, m.now + 10).is_empty());
         assert!(m.w.active.is_empty());
         m.s.removed.clear();
         m.s.nodes.insert("A".into(), v);
