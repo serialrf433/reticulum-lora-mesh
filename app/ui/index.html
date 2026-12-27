@@ -323,6 +323,18 @@ function renderPorts() {
   el.querySelectorAll('button[data-gw]').forEach((b) => b.onclick = () => gatewayUsb(b.dataset.gw));
 }
 
+// The same boards on the Firmware update tab: "Nearby nodes" is folded away while a gateway runs
+function renderFwUsb() {
+  const el = $('#fwusb'); if (!el) return;
+  const gwVia = gw && gw.running ? gw.via : '';
+  el.innerHTML = `<h2>By USB cable</h2><p class="note">For every board, new ones too. It takes about a minute, and a node that runs RLM keeps its settings.</p>
+    ${ports.length ? ports.map((p) => `<div class="dev"><div class="t">${esc(p.name)}${gwVia === `USB ${p.name}` ? '<span class="tag good">gateway</span>' : ''}</div>
+      <div class="s">${p.family === 'nrf52' ? 'nRF52 board' : 'ESP32 board'} · ${esc(p.label)}</div>
+      ${gwVia === `USB ${p.name}` ? '<div class="note">To update the gateway itself, press "Stop gateway" at the top first.</div>' : `<div class="row"><button data-fwusb="${esc(p.name)}">Install firmware…</button></div>`}</div>`).join('')
+      : '<p class="note">No board is plugged in. Connect one to this computer and it shows here.</p>'}`;
+  el.querySelectorAll('button[data-fwusb]').forEach((b) => b.onclick = () => openFlash(ports.find((p) => p.name === b.dataset.fwusb)));
+}
+
 let nodeRead = null, nodeVia = '', nodeMsg = null;
 async function readUsb(port) {
   setBusy(true); nodeRead = null; nodeMsg = `Reading the node on ${port}…`; openRead();
@@ -696,10 +708,12 @@ function renderRead() {
     box.innerHTML = `<div class="empty ${nodeMsg && !/…$/.test(nodeMsg) ? 'err' : ''}">${esc(nodeMsg || '')}</div>`;
     return;
   }
-  const n = nodeRead.node;
+  const n = nodeRead.node, usb = nodeVia.startsWith('USB ') && nodeVia.slice(4);
+  const flashBtn = usb ? '<p><button id="readflash">Install firmware…</button></p>' : '';
+  const bindFlash = () => { const b = $('#readflash'), p = ports.find((x) => x.name === usb); if (b) b.onclick = () => { if (p) { $('#readdlg').close(); openFlash(p, n && n.board); } }; };
   if (!n) {
-    box.innerHTML = `<p class="err">No mesh node answered. It may be still starting, or without this firmware: "Install firmware" puts it on.</p><pre>${esc(nodeRead.raw)}</pre>`;
-    return;
+    box.innerHTML = `<p class="err">No mesh node answered. It may be still starting, or without this firmware: "Install firmware" puts it on.</p>${flashBtn}<pre>${esc(nodeRead.raw)}</pre>`;
+    bindFlash(); return;
   }
   learnName(n.id, n.name);
   const rf = n.rf;
@@ -725,9 +739,8 @@ function renderRead() {
     ${n.nbrs.map((x) => `<tr><td>${label(x.id)}</td><td class="n">${quality(x.q_rx)}</td><td class="n">${quality(x.q_tx)}</td>
       <td class="n">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : '—'}</td></tr>`).join('')}</tbody></table>
     <p class="note">"Hears it" comes from each neighbour's own reports.</p>` : '<p class="muted">None yet. A node needs a minute or two after starting.</p>';
-  const usb = nodeVia.startsWith('USB ') && nodeVia.slice(4);
-  box.innerHTML = `${L}${usb ? setupHtml(n) : ''}<h2>Neighbours it hears</h2>${R}`;
-  if (usb) bindSetup(usb);
+  box.innerHTML = `${L}${flashBtn}${usb ? setupHtml(n) : ''}<h2>Neighbours it hears</h2>${R}`;
+  bindFlash(); if (usb) bindSetup(usb);
 }
 
 // ---- firmware update by radio ----
@@ -786,29 +799,34 @@ function renderFw() {
   if (fwActive(f) || (f && !fwSel)) fwSel = f.target;   // one transfer at a time: it owns the screen
   const nodes = Object.values(gw && gw.nodes || {}).filter((v) => !v.is_gateway);
   $('#lefthd').textContent = 'Update which node';
-  const L = $('#leftbd');
+  const L = $('#leftbd'), keepTop = $('#fwusb') ? L.scrollTop : 0;
   if (!gw || !gw.running) L.innerHTML = '<div class="empty">Connect a gateway first: "Use as gateway" on a node near this computer.</div>';
   else if (!nodes.length) L.innerHTML = '<div class="empty">The gateway has not heard of other nodes yet.</div>';
   else {
     for (const v of nodes) if (v.status) learnName(v.id, v.status.name);
     nodes.sort((a, b) => ((a.hops ?? 99) - (b.hops ?? 99)) || (names[a.id] || a.id).localeCompare(names[b.id] || b.id));
-    const top = L.scrollTop;
     L.innerHTML = `<table><thead><tr><th>Node</th><th>Firmware</th><th>Hops</th><th>Heard</th></tr></thead><tbody>
       ${nodes.map((v) => { const s = v.status || {};
         return `<tr class="click${fwSel === v.id ? ' sel' : ''}" data-id="${esc(v.id)}"><td>${label(v.id)}${aclTag(v)}${v.pending ? '<span class="tag">sending…</span>' : ''}
           ${f && f.target === v.id ? `<span class="tag">${esc(f.install && f.phase === 'installing' ? (f.install.trial_until ? 'on trial' : !f.install.over ? 'installing' : f.install.mood === 'good' ? 'updated' : 'see right') : f.phase)}</span>` : ''}</td>
           <td class="n" title="${esc(s.fw || '')}">${esc(fwShort(s.fw) || '—')}</td><td class="n">${v.hops ?? '—'}</td><td class="n">${heardCell(v)}</td></tr>`;
       }).join('')}</tbody></table>
-      <p class="note" style="padding:0 10px">nRF52 nodes with the update loader only. The gateway itself is updated over USB, with the web flasher.</p>`;
-    L.scrollTop = top;
+      <p class="note" style="padding:0 10px">By radio: nRF52 nodes with the update loader only.</p>`;
     if (!fwActive(f)) L.querySelectorAll('tr[data-id]').forEach((tr) => tr.onclick = () => { fwSel = tr.dataset.id; fwMsg = ''; render(); });
   }
+  L.insertAdjacentHTML('beforeend', '<div id="fwusb" style="padding:0 10px 10px"></div>'); renderFwUsb();
+  if (keepTop) L.scrollTop = keepTop;
   $('#righthd').textContent = 'Firmware update';
   const R = $('#rightbd');
   const v = gw && fwSel && gw.nodes[fwSel];
   if (!v) { R.innerHTML = '<div class="empty">Choose the node to update in the list.</div>'; fwKey = null; return; }
   // the form is drawn again only when the target changes, so a chosen file is kept
   const said = v.status && v.status.board, radio = said && FW_BOARDS.some((x) => x[0] === said);
+  if (OTHER_BOARDS.some((x) => x[0] === said) && !(f && f.target === v.id)) {
+    R.innerHTML = `<h3>${names[v.id] ? esc(names[v.id]) : esc(shortId(v.id))}</h3><div class="id muted">${esc(v.id)}</div>
+      <p>This is a <b>${esc(boardLabel(said))}</b>. It cannot be updated by radio, only by USB cable: plug it into this computer, then press "Install firmware…" on the left, under "By USB cable".</p>`;
+    fwKey = null; return;
+  }
   if (said && radio && fwBoardOf[v.id] !== said) { fwBoardOf[v.id] = said; localStorage.setItem('fwboard', JSON.stringify(fwBoardOf)); }
   if (fwKey !== v.id + (said || '') || !$('#fwform')) {
     const b = said ? (radio ? said : '') : fwBoardOf[v.id] || '';   // never assumed: a wrong image costs the whole transfer
@@ -932,7 +950,7 @@ $('#aboutclose').onclick = () => $('#aboutdlg').close();
 $('#scan').onclick = scan;
 let known = new Set();
 function portsChanged(list, atStart) {
-  ports = list; renderPorts();
+  ports = list; renderPorts(); renderFwUsb();
   const fresh = list.filter((p) => !known.has(p.name));
   known = new Set(list.map((p) => p.name));
   // not while the app reconnects (it may be the gateway itself), nor behind the install window

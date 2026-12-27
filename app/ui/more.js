@@ -196,13 +196,13 @@ function bindSetup(port) {
 
 // ---- install firmware over USB ----
 let flashPort = null, flashing = false;
-function openFlash(p) {
+function openFlash(p, board) {   // board: as the node on it reports it, if it was read
   flashPort = p;
   const boards = p.family === 'nrf52' ? FW_BOARDS : OTHER_BOARDS;
   $('#fl-title').textContent = `Install firmware on ${p.name}`;
   $('#fl-board').innerHTML = '<option value="">Choose the board…</option>' + boards.map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join('');
   $('#fl-eraserow').hidden = p.family === 'nrf52'; $('#fl-erase').checked = false;
-  $('#fl-bar').hidden = true; say($('#fl-msg'), ''); $('#fl-go').disabled = true; $('#fl-go').hidden = false; $('#fl-read').hidden = true; $('#fl-form').hidden = false;
+  $('#fl-bar').hidden = true; say($('#fl-msg'), ''); $('#fl-board').value = boards.some(([k]) => k === board) ? board : ''; $('#fl-go').disabled = !$('#fl-board').value; $('#fl-go').hidden = false; $('#fl-read').hidden = true; $('#fl-form').hidden = false;
   $('#fl-ver').textContent = ''; const asked = p.name;
   invoke('fw_version').then((v) => { if (flashPort && flashPort.name === asked) $('#fl-ver').textContent = `Version ${v}, from the project's page.`; }, (e) => { $('#fl-ver').textContent = String(e); });
   $('#flashdlg').showModal();

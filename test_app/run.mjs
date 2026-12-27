@@ -316,6 +316,25 @@ const tests = {
     await ev(`fake.plug([])`); await click('#fl-read'); assert.match(await text('#fl-msg'), /not come back yet/);
     await ev(`fake.plug(${JSON.stringify([F.port({ name: 'COM3' }), F.port({ name: 'COM9', serial: 'S1' })])})`); await click('#fl-read'); assert.deepEqual((await calls('read_node')).at(-1), { port: 'COM9' }); assert.ok(await seen('#setup'));
   },
+  async 'with a gateway running, a plugged-in board is updated from the Firmware update tab'() {
+    const heltec = F.port({ name: 'COM68', family: 'esp32' }), mesh = F.mesh({ via: 'USB COM7' });
+    await fresh({ snap: mesh, ports: [F.port()] }); await click('#tab-fw'); assert.match(await text('#fwusb'), /COM7.*gateway.*Stop gateway/i); assert.doesNotMatch(await text('#fwusb'), /Install firmware/);
+    await ev(`fake.plug(${JSON.stringify([F.port(), heltec])})`); await sleep(40); await emit(mesh); assert.match(await text('#fwusb'), /COM68.*ESP32 board.*Install firmware/);
+    await press('Install firmware…'); assert.match(await text('#fl-title'), /COM68/); await choose('#fl-board', 'heltec-v4-esp32s3'); await click('#fl-go');
+    assert.deepEqual(await calls('node_flash'), [{ port: 'COM68', board: 'heltec-v4-esp32s3', erase: false }]);
+    await fresh({ snap: F.nothing(), ports: [heltec] }); await click('#tab-fw'); assert.match(await text('#fwusb'), /COM68.*Install firmware/);
+    await fresh({ snap: F.nothing() }); await click('#tab-fw'); assert.match(await text('#fwusb'), /No board is plugged in/);
+  },
+  async 'a board that takes no update by radio says to use the cable'() {
+    await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, board: 'heltec-v4-esp32s3' }) }) }); await click('#tab-fw'); await pickNode(NEAR);
+    assert.match(await text('#rightbd'), /Heltec V4.*only by USB cable/); assert.ok(!await seen('#fwsend')); await pickNode(FAR); assert.ok(await seen('#fwsend'));
+  },
+  async 'a node read over USB can be updated, with its board already chosen'() {
+    await fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })], read: F.nodeRead({ node: F.info({ board: 'heltec-v4-esp32s3' }) }) }); await press('Read'); await click('#readflash');
+    assert.ok(!await seen('#readdlg')); assert.equal(await ev(`document.querySelector('#fl-board').value`), 'heltec-v4-esp32s3'); assert.ok(await enabled('#fl-go'));
+    await fresh({ snap: F.nothing(), ports: [F.port()], read: F.nodeRead() }); await press('Read'); await click('#readflash'); assert.equal(await ev(`document.querySelector('#fl-board').value`), ''); assert.ok(!await enabled('#fl-go'));
+    await fresh({ snap: F.nothing(), ble: [F.ble()], read: F.nodeRead({ node: F.info() }) }); await click('#scan'); await press('Read'); assert.ok(!await seen('#readflash'), 'over USB only');
+  },
   async 'while firmware is written the window cannot be closed, and a failure says what to do'() {
     await fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })], slow: { node_flash: 400 }, fail: { node_flash: 'The board does not take the firmware. Hold its BOOT button' } }); await press('Install firmware…');
     assert.ok(await seen('#fl-erase')); assert.match(await text('#fl-board'), /T-Deck/); await choose('#fl-board', 'heltec-v4-esp32s3'); await click('#fl-erase'); await click('#fl-go');
@@ -355,7 +374,7 @@ const tests = {
     await click('#tab-fw'); await pickNode(NEAR); assert.ok(!await enabled('#fwboard')); assert.match(await text('#fwform'), /reports its board: RAK WisBlock 4631/); await click('#fwsend');
     assert.equal((await calls('fw_start'))[0].board, 'rak-4631-nrf52840');
     await emit(says(null)); assert.equal(await ev(`document.getElementById('fwboard').value`), 'rak-4631-nrf52840', 'remembered'); assert.ok(await enabled('#fwboard'));
-    await emit(says('heltec-v3-esp32s3')); assert.match(await text('#fwform'), /Heltec V3.*no image for it/); assert.ok(!await enabled('#fwsend'));
+    await emit(says('heltec-v3-esp32s3')); assert.match(await text('#rightbd'), /Heltec V3.*only by USB cable/); assert.ok(!await seen('#fwsend'));
     await emit(says('#99')); assert.match(await text('#fwform'), /#99.*no image for it/); assert.ok(!await enabled('#fwsend'));
   },
   async 'a node shows the noise it hears'() {

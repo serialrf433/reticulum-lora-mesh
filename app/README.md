@@ -36,7 +36,7 @@ macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the co
   lost gateway. Each is told once, and once when it is over, in the app and as a notification.
 - **Graphs** of a node's battery and noise over a day, a week or a month, and the whole history as
   a table (CSV) for a spreadsheet.
-- **New node over USB:** installs the firmware (`flash.rs`; nRF52 through the board's bootloader,
+- **New node, or an update, over USB** (under "Nearby nodes" and on the Firmware update tab): installs the firmware (`flash.rs`; nRF52 through the board's bootloader,
   ESP32 through its boot ROM), then sets name, role and trusted key (`setup.rs`).
 - **Newer version:** asks GitHub once a day and shows a link; it installs nothing by itself.
 - Can keep running next to the clock when its window is closed (Settings, off at first).
