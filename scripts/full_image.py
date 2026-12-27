@@ -5,7 +5,7 @@
 
 Joins the files the web installer writes one by one, at the addresses its manifest gives, with
 0xFF (empty flash) between them. It ends where the application ends, so a node's settings, which
-lie behind it, stay.
+lie behind it, stay. Its Bluetooth pairings (nvs, at 0x9000) are blanked.
 
     python3 scripts/full_image.py <board>.manifest.json <out.bin>
 """

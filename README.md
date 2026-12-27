@@ -314,7 +314,8 @@ board alone builds on pioarduino's platform. Its radio module has a crystal, not
 is corrected the same way as the T-LoRa's. No battery reading: the badge has no way to measure it.
 
 The browser flasher and the desktop app write all the ESP32 files themselves. By hand, use the one
-file that holds them all: `esptool write-flash 0x0 <board>-full.bin`. Name, key and settings stay.
+file that holds them all: `esptool write-flash 0x0 <board>-full.bin`. Name, key and settings stay;
+phones have to be paired again over Bluetooth.
 (`<board>.bin` alone is the application, for `0x10000`, and does not start by itself.)
 
 The **Heltec V4** is sold with the V3's OLED, with a colour screen or with none. It looks for the
