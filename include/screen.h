@@ -70,6 +70,11 @@ public:
         // held low every address seems to answer; that is no screen.
         present_ = answers(AGN_SCREEN_ADDR) && !answers(NOBODY) && answers(AGN_SCREEN_ADDR);
         if (!present_) { give_up(); return; }
+#if defined(ESP32)
+        // U8g2 makes both pins plain inputs and then starts the bus, which connects them again.
+        // A bus that is running already is not started again, and stays cut off from its pins.
+        Wire.end();
+#endif
         g_.setBusClock(400000);
         g_.setI2CAddress(AGN_SCREEN_ADDR << 1);
         g_.begin();

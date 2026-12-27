@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
-g++ -std=c++17 -g -Wall -Wextra -fsanitize=address,undefined -DAGN_BOARD_HELTEC_V4_ESP32S3 -Itest_screen/stub -Iinclude -Ilib/mesh test_screen/test.cpp -o "$OUT/t"
+g++ -std=c++17 -g -Wall -Wextra -fsanitize=address,undefined -DESP32 -DAGN_BOARD_HELTEC_V4_ESP32S3 -Itest_screen/stub -Iinclude -Ilib/mesh test_screen/test.cpp -o "$OUT/t"
 "$OUT/t"
