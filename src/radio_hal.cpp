@@ -17,9 +17,8 @@ static Module* make_lora_module() {
 // ---- Board power rails: VEXT + front-end module (Heltec V4) -----------------
 // On most boards these are no-ops. The Heltec V4 gates the LoRa antenna boost on
 // an active-low VEXT line, and feeds the SX1262 through an external PA/LNA (FEM)
-// that must be powered and switched between full-PA (TX) and bypass/LNA (RX).
-// *** The FEM control is board-revision-specific — verify on first flash (see the
-// note in board_config.h). ***
+// that must be powered and switched between full-PA (TX) and LNA (RX). Two front ends exist,
+// told apart at start-up (see the note in board_config.h).
 #if defined(LORA_VEXT_EN)
 static inline void board_vext_power_up() {
     pinMode(LORA_VEXT_EN, OUTPUT);
@@ -30,20 +29,27 @@ static inline void board_vext_power_up() {}
 #endif
 
 #if defined(LORA_FEM_EN)
+static uint8_t     fem_tx_pin = LORA_FEM_TX_EN;
+static const char* fem_type   = "GC1109";
 static inline void fem_power_up() {
-#  if defined(LORA_FEM_POWER)
     pinMode(LORA_FEM_POWER, OUTPUT);
     digitalWrite(LORA_FEM_POWER, HIGH);   // power the FEM LDO
-#  endif
+    delay(1);
+    // Left alone, the enable line is pulled up inside the KCT8103L and down inside the GC1109.
+    pinMode(LORA_FEM_EN, INPUT);
+    delay(1);
+    if (digitalRead(LORA_FEM_EN) == HIGH) { fem_tx_pin = LORA_FEM_KCT_CTX; fem_type = "KCT8103L"; }
     pinMode(LORA_FEM_EN, OUTPUT);
     digitalWrite(LORA_FEM_EN, HIGH);      // chip-enable (CSD)
-    pinMode(LORA_FEM_TX_EN, OUTPUT);
-    digitalWrite(LORA_FEM_TX_EN, LOW);    // idle in RX/bypass
+    pinMode(fem_tx_pin, OUTPUT);
+    digitalWrite(fem_tx_pin, LOW);        // idle in RX
 }
-static inline void fem_set_tx(bool tx) { digitalWrite(LORA_FEM_TX_EN, tx ? HIGH : LOW); }
+static inline void fem_set_tx(bool tx) { digitalWrite(fem_tx_pin, tx ? HIGH : LOW); }
+const char* RadioHal::amplifier() const { return fem_type; }
 #else
 static inline void fem_power_up() {}
 static inline void fem_set_tx(bool) {}
+const char* RadioHal::amplifier() const { return nullptr; }
 #endif
 
 // The compile-time network defaults (board_config.h §"Network-wide PHY").
@@ -168,22 +174,32 @@ int16_t RadioHal::configure() {
 #endif
     if (st != RADIOLIB_ERR_NONE) return st;
 
+#if !defined(AGN_RADIO_LR1110) && !defined(AGN_RADIO_SX1276)
+    st = radio_.setCurrentLimit(LORA_CURRENT_LIMIT_MA);   // begin() leaves 60 mA
+    if (st != RADIOLIB_ERR_NONE) return st;
+    (void)radio_.setRxBoostedGainMode(true);              // a little more sensitive, for about 1 mA; as MeshCore does
+#endif
+
     // CRC on, explicit header (RadioLib default) — matches the LongFast preset (§3).
     st = radio_.setCRC(true);
     if (st != RADIOLIB_ERR_NONE) return st;
 
 #if defined(AGN_RADIO_LR1110)
-    // LR1110 (T1000-E): the RX/TX path is switched internally by the radio. Tell
-    // RadioLib that no external GPIOs drive the switch (matches Meshtastic's
-    // tracker-t1000-e config), then enable the boosted-RX LNA gain. Both are
-    // non-fatal — a setup hiccup must not block the radio coming up.
+    // LR1110 (T1000-E): the radio drives the board's antenna switch with its DIO5-8. The table is
+    // the one MeshCore and Meshtastic have for this board. Then the boosted receive gain. Neither
+    // is fatal: a setup hiccup must not block the radio coming up.
     static const uint32_t rfsw_pins[] = {
-        RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC };
+        RADIOLIB_LR11X0_DIO5, RADIOLIB_LR11X0_DIO6, RADIOLIB_LR11X0_DIO7, RADIOLIB_LR11X0_DIO8, RADIOLIB_NC };
     static const Module::RfSwitchMode_t rfsw_table[] = {
-        { LR11x0::MODE_STBY,  {} }, { LR11x0::MODE_RX,    {} },
-        { LR11x0::MODE_TX,    {} }, { LR11x0::MODE_TX_HP, {} },
-        { LR11x0::MODE_TX_HF, {} }, { LR11x0::MODE_GNSS,  {} },
-        { LR11x0::MODE_WIFI,  {} }, END_OF_MODE_TABLE };
+        //                      DIO5  DIO6  DIO7  DIO8
+        { LR11x0::MODE_STBY,  { LOW,  LOW,  LOW,  LOW  } },
+        { LR11x0::MODE_RX,    { HIGH, LOW,  LOW,  HIGH } },
+        { LR11x0::MODE_TX,    { HIGH, HIGH, LOW,  HIGH } },
+        { LR11x0::MODE_TX_HP, { LOW,  HIGH, LOW,  HIGH } },
+        { LR11x0::MODE_TX_HF, { LOW,  LOW,  LOW,  LOW  } },
+        { LR11x0::MODE_GNSS,  { LOW,  LOW,  HIGH, LOW  } },
+        { LR11x0::MODE_WIFI,  { LOW,  LOW,  LOW,  LOW  } },
+        END_OF_MODE_TABLE };
     radio_.setRfSwitchTable(rfsw_pins, rfsw_table);
     (void)radio_.setRxBoostedGainMode(true);
 #elif defined(LORA_TXEN)

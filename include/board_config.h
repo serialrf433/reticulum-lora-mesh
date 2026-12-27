@@ -78,7 +78,7 @@
 #elif defined(AGN_BOARD_SEEED_T1000E_NRF52840)
 #  define AGN_BOARD_ID mesh::BOARD_SEEED_T1000E_NRF52840
 // Seeed SenseCAP T1000-E. nRF52840 + Semtech LR1110 (NOT an SX1262). 1.6 V TCXO on
-// the LR1110's DIO3; the RX/TX path is switched inside the radio (no external RXEN).
+// the LR1110's DIO3; the antenna switch hangs on the LR1110's own DIO5-8 (table in radio_hal.cpp).
 // Pins are raw nRF GPIOs from Meshtastic's tracker-t1000-e variant.
 #  define AGN_RADIO_LR1110            // selects the RadioLib LR1110 class in the HAL
 #  define LORA_SPI_NSS   12   // P0.12
@@ -97,11 +97,10 @@
 // (active-low) powers the OLED rail + LoRa antenna boost; the FEM is powered and
 // switched TX/RX in lockstep with the radio state (see radio_hal.cpp). Pins from
 // Meshtastic's heltec_v4 variant.
-//   *** The FEM TX/RX control is board-revision-specific (high-power GC1109 CPS on
-//   GPIO46 vs low-power KCT8103L CTX on GPIO5). Defaults below target the GC1109;
-//   verify on first flash — RF-switch/FEM wiring is the first suspect if the node
-//   comes up "radio: up" but never hears or is never heard. Override the LORA_FEM_*
-//   pins with -D build flags if your unit uses the KCT8103L population. ***
+//   The V4.2 has a GC1109, the V4.3 a KCT8103L; fem_power_up() finds out which, as MeshCore and
+//   Meshtastic do. The line to raise for transmitting differs: GPIO46 (CPS) on the GC1109, GPIO5
+//   (CTX) on the KCT8103L. DIO2 does the rest on both. With the wrong one a V4.3 transmits with
+//   its amplifier in receive mode: it hears well and is heard about 70 dB too weak.
 #  define LORA_SPI_NSS   8
 #  define LORA_DIO1      14   // SX1262 IRQ
 #  define LORA_NRST      12
@@ -126,6 +125,7 @@
 #  ifndef LORA_FEM_TX_EN
 #    define LORA_FEM_TX_EN     46
 #  endif
+#  define LORA_FEM_KCT_CTX     5
 
 // Screen: some V4s have the V3's 0.96" OLED (MeshCore's heltec_v4_oled pins), some a colour
 // screen, some none. Screen::begin() looks for the OLED at start-up and leaves it alone if
@@ -340,6 +340,12 @@
 #define PHY_SYNC_WORD     0x4D      // clear of MeshCore 0x12 / Meshtastic 0x2B / LoRaWAN 0x34
 #define PHY_PREAMBLE_SYMS 16        // preamble length in symbols
 #define PHY_TX_POWER_DBM  22        // SX1262 max (Meshtastic parity); FCC 915 ISM allows it
+
+// What the SX1262 may draw while transmitting. It needs about 118 mA for 22 dBm; RadioLib leaves the
+// limit at 60 mA, which holds the output below what was set. MeshCore's value on all its boards.
+#ifndef LORA_CURRENT_LIMIT_MA
+#  define LORA_CURRENT_LIMIT_MA 140
+#endif
 
 // SX1262 hardware ceiling (used to range-check PHY_TX_POWER_DBM at init).
 #ifndef LORA_MAX_TX_POWER_DBM

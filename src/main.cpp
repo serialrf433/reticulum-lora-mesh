@@ -3300,7 +3300,9 @@ static void print_info() {
              (long)radio.last_ferr_hz(), (long)radio.min_ferr_hz(), (long)radio.max_ferr_hz(),
              radio.tcxo() ? "tcxo" : "xtal", (long)radio.trim_hz());
     Serial.println(dl);
-    snprintf(dl, sizeof(dl), "radio restarts=%lu lateirq=%lu", (unsigned long)radio.recover_count(), (unsigned long)radio.late_irq_count());
+    const char* amp = radio.amplifier();
+    snprintf(dl, sizeof(dl), "radio restarts=%lu lateirq=%lu%s%s", (unsigned long)radio.recover_count(), (unsigned long)radio.late_irq_count(),
+             amp ? " amp=" : "", amp ? amp : "");
     Serial.println(dl);
     Serial.println(agc_line(dl, sizeof(dl)));
 #ifdef AGN_VBAT_PIN
@@ -4434,6 +4436,7 @@ void setup() {
             }
         }
     }
+    if (radio.amplifier()) { Serial.print("[radio] amplifier "); Serial.println(radio.amplifier()); }
     Serial.println("radio up, listening...");
     Serial.println("commands: send <hexid> <msg> | block <hexid> | unblock <hexid> | info | help");
     next_beacon_ms = millis() + 2000 + (uint32_t)random(0, 4000);   // say hello soon after boot
