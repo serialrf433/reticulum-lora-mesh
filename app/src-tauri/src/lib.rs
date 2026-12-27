@@ -406,7 +406,7 @@ fn history_export(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<S
 
 /// Put a board's firmware on it. Progress goes out as "flash" events.
 #[tauri::command]
-async fn node_flash(app: tauri::AppHandle, state: State<'_, AppState>, port: String, board: String, erase: bool, in_boot: bool) -> Result<(), String> {
+async fn node_flash(app: tauri::AppHandle, state: State<'_, AppState>, port: String, board: String, erase: bool) -> Result<(), String> {
     if state.is_gateway_port(&port) {
         return Err(GATEWAY_PORT.into());
     }
@@ -427,7 +427,7 @@ async fn node_flash(app: tauri::AppHandle, state: State<'_, AppState>, port: Str
             match fam {
                 serial::Family::Nrf52 => {
                     let d = flash::parse_dfu(&fw_get(&format!("{board}.dfu.json"), 4 * 1024 * 1024)?)?;
-                    flash::nrf52(&at, &d, in_boot, &mut told)
+                    flash::nrf52(&at, &d, &mut told)
                 }
                 serial::Family::Esp32 => {
                     let m = flash::parse_manifest(&fw_get(&format!("{board}.manifest.json"), 100_000)?, &board)?;

@@ -19,5 +19,6 @@ for b in seeed-xiaowio-esp32s3:ESP32-S3:0 heltec-v3-esp32s3:ESP32-S3:0 heltec-v4
   cat > "$OUT/$name.manifest.json" <<EOF
 {"name":"RLM $name","new_install_prompt_erase":true,"builds":[{"chipFamily":"$chip","parts":[{"path":"$name-bootloader.bin","offset":$boot},{"path":"$name-partitions.bin","offset":32768},{"path":"$name-bootapp0.bin","offset":57344},{"path":"$name.bin","offset":65536}]}]}
 EOF
+  python3 "$(dirname "$0")/full_image.py" "$OUT/$name.manifest.json" "$OUT/$name-full.bin"   # one file, for 0x0
 done
 ls -la "$OUT"/*-esp32*

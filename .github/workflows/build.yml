@@ -136,6 +136,9 @@ jobs:
       - name: Soak analyzer tests (idle-power verifier)
         working-directory: scripts
         run: python -m unittest test_soak_analyze -v
+      - name: The single ESP32 file
+        working-directory: scripts
+        run: python -m unittest test_full_image -v
 
   # The web page in a real browser against a simulated mesh (test_web/). The page is only
   # published if these pass.

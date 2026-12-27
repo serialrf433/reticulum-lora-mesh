@@ -188,35 +188,37 @@ pub fn boot_port<'a>(asked: &PortInfo, before: &[PortInfo], now: &'a [PortInfo],
     })
 }
 
-pub fn nrf52(port: &PortInfo, d: &Dfu, in_boot: bool, told: &mut dyn FnMut(&str, u32)) -> Result<(), String> {
-    let mut at = port.clone();
-    if !in_boot {
-        told("Restarting the board into its bootloader", 0);
-        let before = crate::serial::list_ports()?;
-        // opening at 1200 baud is the request; the port may vanish while it is open
-        let mut p = serialport::new(&port.name, 1200)
-            .timeout(Duration::from_millis(100))
-            .dtr_on_open(true)
-            .open()
-            .map_err(|e| format!("Couldn't open {}: {e}. Is another program using it?", port.name))?;
-        std::thread::sleep(Duration::from_millis(120));
-        let _ = p.write_data_terminal_ready(false);
-        drop(p);
-        let end = Instant::now() + Duration::from_secs(12);
-        let mut gone = false;
-        at = loop {
-            std::thread::sleep(Duration::from_millis(200));
-            let now = crate::serial::list_ports().unwrap_or_default();
-            gone |= !now.iter().any(|p| p.name == port.name);
-            if let Some(p) = boot_port(port, &before, &now, gone) {
-                break p.clone();
+pub fn nrf52(port: &PortInfo, d: &Dfu, told: &mut dyn FnMut(&str, u32)) -> Result<(), String> {
+    told("Restarting the board into its bootloader", 0);
+    let before = crate::serial::list_ports()?;
+    // opening at 1200 baud is the request; the port may vanish while it is open
+    let mut p = serialport::new(&port.name, 1200)
+        .timeout(Duration::from_millis(100))
+        .dtr_on_open(true)
+        .open()
+        .map_err(|e| format!("Couldn't open {}: {e}. Is another program using it?", port.name))?;
+    std::thread::sleep(Duration::from_millis(120));
+    let _ = p.write_data_terminal_ready(false);
+    drop(p);
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut gone = false;
+    let at = loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let now = crate::serial::list_ports().unwrap_or_default();
+        gone |= !now.iter().any(|p| p.name == port.name);
+        if let Some(p) = boot_port(port, &before, &now, gone) {
+            std::thread::sleep(Duration::from_millis(800)); // the system is still setting the port up
+            break p.clone();
+        }
+        if Instant::now() > end {
+            if !gone {
+                // it did not restart: it is in its bootloader already, or cannot go there by itself.
+                // The first packet tells: only a bootloader answers it.
+                break port.clone();
             }
-            if Instant::now() > end {
-                return Err("The board did not go into its bootloader. Press its reset button twice quickly, tick \"already in its bootloader\" and try again.".into());
-            }
-        };
-        std::thread::sleep(Duration::from_millis(800)); // the system is still setting the port up
-    }
+            return Err("The board restarted, but its bootloader did not show up. Press its reset button twice quickly and try again.".into());
+        }
+    };
     let mut p = None;
     for i in 0..5 {
         match serialport::new(&at.name, 115_200).timeout(Duration::from_millis(50)).dtr_on_open(true).open() {
