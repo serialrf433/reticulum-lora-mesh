@@ -100,6 +100,29 @@ radio up, listening...
 | Resets / USB drops | Power; try a powered hub. (No BLE here, so it isn't BLE timing.) |
 | WSL can't see the port | `usbipd attach` (§0) or use UF2 drag-drop (§2B). |
 
+### A node hears badly
+
+A node measures the radio noise around it, with firmware 0.23.0 or newer. The desktop app shows it
+in the node's details, and `info` on the console as `rx noise=`.
+
+| Noise | Meaning |
+|---|---|
+| -115 to -95 dBm | normal |
+| -90 dBm and higher | it hears only strong nodes, though others may hear it well |
+
+With high noise, try these in order and look at the figure after each:
+
+1. **Replace the pigtail**, the short cable between the radio module and the antenna socket. A bad
+   N-to-IPEX pigtail raised the noise of one of our solar nodes from -98 to -77 dBm. A new antenna
+   alone did not help, because the pigtail was still in between.
+2. Replace the antenna and any longer coax.
+3. Run the node from its battery alone. If that helps, the charger or voltage converter is the
+   source: move it and its wires away from the radio.
+4. Take the node somewhere else. If that helps, the source is nearby, such as a power line.
+
+A node that hears well and is not heard has another problem: check its transmit power, and
+`radio restarts=` in `info`, which counts up when the supply sags while sending.
+
 ## 6. Step 2 — add a 3rd node for multi-hop + ARQ
 
 Once the pair works, flash the XIAO nRF52 (`seeed-xiaowio-nrf52840` env) or Pro Micro

@@ -7,12 +7,12 @@
 <style>
   :root {
     --bg: #f3f5f7; --panel: #fff; --panel2: #f7f9fa; --ink: #1d2733; --muted: #5d6b7a; --line: #dde2e8; --hl: #eaf2f7;
-    --accent: #16536f; --accent-ink: #fff; --good: #2e7d4f; --warn: #a15c00; --bad: #b3261e;
-    font: 13.5px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg);
+    --accent: #16536f; --accent-ink: #fff; --good: #2e7d4f; --warn: #a15c00; --bad: #b3261e; --series: #257de0;
+    font: 13.5px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #11161b; --panel: #1a2229; --panel2: #1f2932; --ink: #e4e9ee; --muted: #9aa8b5; --line: #2d3843; --hl: #22303b;
-            --accent: #5fb0d6; --accent-ink: #0b1a22; --good: #6cc48f; --warn: #e0a64a; --bad: #f08a80; }
+            --accent: #5fb0d6; --accent-ink: #0b1a22; --good: #6cc48f; --warn: #e0a64a; --bad: #f08a80; --series: #338ced; }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }   /* also where a rule below sets a display */
@@ -53,6 +53,18 @@
   .dev .s { color: var(--muted); font-size: 12px; }
   .dev .row { display: flex; gap: 6px; align-items: center; margin-top: 5px; flex-wrap: wrap; }
   .muted { color: var(--muted); }
+  #alertbtn.warn { color: var(--warn); border-color: currentColor; } #alertbtn.fresh { font-weight: 600; }
+  .alerts { list-style: none; margin: 8px 0; padding: 0; } .alerts li { padding: 7px 0; border-bottom: 1px solid var(--line); }
+  #updbar { display: flex; gap: 10px; align-items: center; padding: 6px 14px; background: var(--hl); border-bottom: 1px solid var(--line); }
+  .ghd { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; } .ghd h2 { margin: 0; }
+  .graph { margin: 8px 0 12px; } .ghead { display: flex; gap: 8px; flex-wrap: wrap; } .gplot { position: relative; } .graph svg { display: block; max-width: 100%; }
+  .graph text { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; } .graph text.val { fill: var(--ink); font-weight: 600; }
+  .graph .grid { stroke: var(--line); } .graph .hair { stroke: var(--muted); }
+  .graph .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .graph .dot { fill: var(--series); } .graph .end { fill: var(--series); stroke: var(--panel); stroke-width: 2; }
+  .gtip { position: absolute; top: -4px; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+  #g-table { max-height: 220px; overflow: auto; }
+  .conf { display: grid; grid-template-columns: 1fr; gap: 7px; } .conf input[type=number] { width: 5em; } .conf h2 { margin: 8px 0 0; }
   .note { color: var(--muted); font-size: 12px; margin: 4px 0; }
   .err { color: var(--bad); }
   table { border-collapse: collapse; width: 100%; }
@@ -123,9 +135,12 @@
   <button id="sidebtn" title="USB and Bluetooth nodes near this computer">Nearby nodes</button>
   <div id="gwbar"></div>
   <button id="gwstop" hidden>Stop gateway</button>
+  <button id="alertbtn">Alerts</button>
   <button id="keybtn">Controller key…</button>
+  <button id="setbtn" title="Reconnecting, alerts, and more">Settings</button>
   <button id="aboutbtn" title="Version and where the app keeps its files">About</button>
 </header>
+<div id="updbar" hidden><span id="updtext"></span><button id="updget" class="primary">Open the download page</button><button id="updno">Skip this version</button></div>
 
 <div id="work">
   <aside class="card">
@@ -192,9 +207,48 @@
   <div style="display:flex;gap:8px;justify-content:flex-end"><button id="fwgono">Cancel</button><button id="fwgoyes" class="primary">Install and restart</button></div>
 </dialog>
 
+<dialog id="alertdlg" style="width:90vw">
+  <h3>Alerts</h3>
+  <div id="alertlist"></div>
+  <div style="display:flex;justify-content:flex-end"><button id="alertclose" class="primary">Close</button></div>
+</dialog>
+
+<dialog id="confdlg">
+  <h3>Settings of this app</h3>
+  <div class="conf">
+    <h2>Gateway</h2>
+    <label><input type="checkbox" id="c-reconnect"> Connect to the last gateway by itself: at the start, and when the connection drops</label>
+    <label><input type="checkbox" id="c-background"> Keep running next to the clock when the window is closed</label>
+    <h2>Alerts</h2>
+    <label><input type="checkbox" id="c-silent"> A node is silent for <input type="number" id="c-silent-min" min="20" max="1440"> minutes</label>
+    <label><input type="checkbox" id="c-batt"> A battery is down to <input type="number" id="c-batt-pct" min="5" max="80"> %</label>
+    <label><input type="checkbox" id="c-noise"> The noise at a node is <input type="number" id="c-noise-db" min="5" max="40"> dB above its usual</label>
+    <label><input type="checkbox" id="c-notify"> Show them as notifications of this computer too</label>
+    <h2>This app</h2>
+    <label><input type="checkbox" id="c-update"> Ask GitHub once a day whether there is a newer version</label>
+    <div><button id="export">Save the history as a table</button> <span id="exportmsg" style="overflow-wrap:anywhere"></span></div>
+  </div>
+  <p id="confmsg" role="status"></p>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button id="confno">Cancel</button><button id="confsave" class="primary">Save</button></div>
+</dialog>
+
+<dialog id="flashdlg" style="width:90vw">
+  <h3 id="fl-title"></h3>
+  <div id="fl-form">
+    <p>Pick exactly the board you have. The firmware replaces what is on it now; a node that runs RLM keeps its name, key and settings.</p>
+    <p><select id="fl-board" aria-label="Board"></select></p>
+    <p id="fl-eraserow"><label><input type="checkbox" id="fl-erase"> Erase its settings first: for a board that ran other firmware. A node that ran RLM gets a new identity.</label></p>
+    <p class="note" id="fl-ver"></p>
+  </div>
+  <div class="bar" id="fl-bar" hidden><div></div></div>
+  <p id="fl-msg" role="status"></p>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button id="fl-close">Close</button><button id="fl-go" class="primary">Install</button><button id="fl-read" class="primary">Set it up</button></div>
+</dialog>
+
 <dialog id="aboutdlg">
   <h3>RLM desktop</h3>
   <div id="aboutbody" style="margin:10px 0;overflow-wrap:anywhere"></div>
+  <p><button id="updask">Look for a newer version</button> <span id="updmsg" role="status"></span></p>
   <div style="display:flex;justify-content:flex-end"><button id="aboutclose" class="primary">Close</button></div>
 </dialog>
 
@@ -260,10 +314,12 @@ function renderPorts() {
       <div class="t">${esc(p.name)}${isGw ? '<span class="tag good">gateway</span>' : ''}</div>
       <div class="s">${p.family === 'nrf52' ? 'nRF52 board' : 'ESP32 board'} · ${esc(p.label)}</div>
       ${isGw ? '' : `<div class="row"><button class="primary" data-read="${esc(p.name)}">Read</button>
-        <button data-gw="${esc(p.name)}">Use as gateway</button></div>`}
+        <button data-gw="${esc(p.name)}">Use as gateway</button>
+        <button data-flash="${esc(p.name)}">Install firmware…</button></div>`}
     </div>`;
   }).join('');
   el.querySelectorAll('button[data-read]').forEach((b) => b.onclick = () => readUsb(b.dataset.read));
+  el.querySelectorAll('button[data-flash]').forEach((b) => b.onclick = () => openFlash(ports.find((p) => p.name === b.dataset.flash)));
   el.querySelectorAll('button[data-gw]').forEach((b) => b.onclick = () => gatewayUsb(b.dataset.gw));
 }
 
@@ -348,12 +404,15 @@ side(true);
 
 function renderBar() {
   const bar = $('#gwbar');
-  $('#gwstop').hidden = !(gw && gw.running);
+  $('#gwstop').hidden = !(gw && (gw.running || gw.retrying != null)); $('#gwstop').textContent = gw && gw.running ? 'Stop gateway' : 'Stop trying';
   if (gwMsg) { bar.innerHTML = `<div class="l1 ${gwMsg.startsWith('Connecting') ? '' : 'err'}">${esc(gwMsg)}</div>`; }
   else if (gw && gw.running) {
     bar.innerHTML = `<div class="l1"><b>Gateway:</b> ${gw.gateway ? label(gw.gateway) : '…'} over ${esc(gw.via || '')}${gw.asking ? ` · asking ${label(gw.asking)}` : ''}</div>
       <div class="l2">${instBusy(gw.fw) ? `Installing on ${label(gw.fw.target)}: ${esc(gw.fw.install.title)}.` : fwActive(gw.fw) ? `Sending firmware to ${label(gw.fw.target)}: ${gw.fw.have} of ${gw.fw.total} chunks. Status questions wait until it is done.`
         : 'Asks one node at a time, each about every 5 minutes; a question and its answer take about a second of airtime.'}</div>`;
+  } else if (gw && gw.retrying != null) {
+    bar.innerHTML = `<div class="l1"><b>Connecting to the gateway again…</b>${gw.retrying ? ` ${esc(gw.retrying)}` : ''}</div>
+      <div class="l2">It goes on by itself; meanwhile, this is what was heard last.</div>`;
   } else {
     bar.innerHTML = `<div class="l1">${gw && gw.error ? `<span class="err">${esc(gw.error)}</span>` : '<b>No gateway.</b>'}</div>
       <div class="l2">Choose "Use as gateway" on a node to see the mesh through it${gw && Object.keys(gw.nodes || {}).length ? '; showing what this computer heard last' : ''}.</div>`;
@@ -486,8 +545,8 @@ function renderDetail() {
   const key = [v.id, v.is_gateway, v.acl, !!(gw && gw.key_pub), gw && gw.running,
     JSON.stringify(v.status && v.status.settings || null), v.status && v.status.name].join('|');
   if (key !== setKey || !$('#settings')) {
-    el.innerHTML = `<div id="dinfo">${info}</div><div id="settings">${settingsHtml(v)}</div>${removeHtml(v)}`;
-    setKey = key; bindSettings(v);
+    el.innerHTML = `<div id="dinfo">${info}</div>${graphsHtml(v)}<div id="settings">${settingsHtml(v)}</div>${removeHtml(v)}`;
+    setKey = key; bindSettings(v); bindGraphs();
     const rm = $('#rmnode'); if (rm) rm.onclick = () => {
       if (rm.dataset.armed) { removeNode(v.id, true); return; }
       const t = rm.textContent; rm.dataset.armed = '1'; rm.textContent = 'Click again to remove it';
@@ -639,7 +698,7 @@ function renderRead() {
   }
   const n = nodeRead.node;
   if (!n) {
-    box.innerHTML = `<p class="err">No mesh node answered. It may be another device, or still starting.</p><pre>${esc(nodeRead.raw)}</pre>`;
+    box.innerHTML = `<p class="err">No mesh node answered. It may be still starting, or without this firmware: "Install firmware" puts it on.</p><pre>${esc(nodeRead.raw)}</pre>`;
     return;
   }
   learnName(n.id, n.name);
@@ -666,7 +725,9 @@ function renderRead() {
     ${n.nbrs.map((x) => `<tr><td>${label(x.id)}</td><td class="n">${quality(x.q_rx)}</td><td class="n">${quality(x.q_tx)}</td>
       <td class="n">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : '—'}</td></tr>`).join('')}</tbody></table>
     <p class="note">"Hears it" comes from each neighbour's own reports.</p>` : '<p class="muted">None yet. A node needs a minute or two after starting.</p>';
-  box.innerHTML = `${L}<h2>Neighbours it hears</h2>${R}`;
+  const usb = nodeVia.startsWith('USB ') && nodeVia.slice(4);
+  box.innerHTML = `${L}${usb ? setupHtml(n) : ''}<h2>Neighbours it hears</h2>${R}`;
+  if (usb) bindSetup(usb);
 }
 
 // ---- firmware update by radio ----
@@ -874,7 +935,8 @@ function portsChanged(list, atStart) {
   ports = list; renderPorts();
   const fresh = list.filter((p) => !known.has(p.name));
   known = new Set(list.map((p) => p.name));
-  if (busy || (gw && gw.running)) return;
+  // not while the app reconnects (it may be the gateway itself), nor behind the install window
+  if (busy || (gw && (gw.running || gw.retrying != null)) || $('#flashdlg').open) return;
   if (!atStart && fresh.length === 1) readUsb(fresh[0].name);   // a node just plugged in is read
 }
 // once map.js has loaded too: drawing needs it
@@ -892,5 +954,6 @@ else $('#usb').innerHTML = '<p class="err">This page needs the desktop app.</p>'
 </script>
 <script src="sixcell.js"></script>
 <script src="map.js"></script>
+<script src="more.js"></script>
 </body>
 </html>

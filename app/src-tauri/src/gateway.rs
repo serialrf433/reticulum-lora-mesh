@@ -118,6 +118,8 @@ pub struct NodeView {
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct Snapshot {
     pub running: bool,
+    /// Why the wanted gateway is not connected, while the app keeps trying; None otherwise
+    pub retrying: Option<String>,
     pub via: Option<String>,
     pub gateway: Option<String>,
     pub error: Option<String>,
@@ -205,6 +207,15 @@ impl Gateway {
         st.nodes.remove(id);
         st.removed.insert(id.to_string(), now());
         Ok(())
+    }
+    /// The nodes as this gateway knew them, for the one that takes over: powers set from here stay kept
+    pub fn hand_over(&self) -> BTreeMap<String, NodeView> {
+        let mut n = self.state.lock().unwrap().nodes.clone();
+        for v in n.values_mut() {
+            v.is_gateway = false;
+            v.pending = None;
+        }
+        n
     }
     /// Show a removed node again, as the history last knew it
     pub fn restore_node(&self, id: &str, known: Option<NodeView>) {
@@ -341,6 +352,9 @@ pub fn start(
         }
         let mut s = state.lock().unwrap();
         s.fw = ended;
+        for v in s.nodes.values_mut() {
+            finish(v, &db, "no answer", Some("The connection to the gateway ended before the node answered. Its next status will show whether it was applied.".into()), false);
+        }
         s.running = false;
         s.asking = None;
         if let Err(e) = r {
@@ -840,6 +854,39 @@ mod tests {
         g.remove_node(NODE).unwrap();
         assert!(!g.snapshot().nodes.contains_key(NODE));
         g.stop();
+    }
+
+    /// When the connection ends, a waiting command is closed, and a kept power passes on
+    #[test]
+    fn a_lost_connection_leaves_nothing_hanging() {
+        struct Gone;
+        impl Conn for Gone {
+            fn write(&mut self, _: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+            fn read(&mut self, _: &mut Vec<u8>, _: Duration) -> Result<(), String> {
+                std::thread::sleep(Duration::from_millis(100));
+                Err("unplugged".into())
+            }
+            fn label(&self) -> String {
+                "test".into()
+            }
+        }
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let p = Pending { what: "Name".into(), value: "x".into(), cmd: 7, counter: 1, sent_ts: now(), flooded: true, dbm: None, keep: false, db_row: 0 };
+        let known = BTreeMap::from([(NODE.to_string(), NodeView { id: NODE.into(), power_kept: Some(5), power_sent_ts: Some(9), pending: Some(p), ..Default::default() })]);
+        let g = start(Box::new(Gone), db, known, Arc::new(|_| String::new()), Default::default(), Arc::new(|_, _| None), |_| {});
+        for _ in 0..200 {
+            if !g.snapshot().running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let s = g.snapshot();
+        assert_eq!(s.error.as_deref(), Some("unplugged"));
+        assert_eq!(s.nodes[NODE].last.as_ref().unwrap().result, "no answer");
+        let h = g.hand_over();
+        assert_eq!((h[NODE].power_kept, h[NODE].pending.is_none()), (Some(5), true));
     }
 
     /// The loop hands the install watch the answer, the beacons and the end of the gateway

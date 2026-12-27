@@ -30,6 +30,16 @@ macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the co
   node read directly over USB or Bluetooth is shown in a pop-up.
 - **Remove a node** that is gone from the list (its details, at the bottom). Only in this app; its
   history is kept, and "show again" below the list brings it back.
+- **Reconnects** to the last gateway at the start and when the cable or Bluetooth drops
+  (`link.rs`). A USB board is found again by its serial number, on whatever port. "Stop gateway" ends it.
+- **Alerts** (`alerts.rs`): a node gone silent, a low battery, noise well above a node's usual, a
+  lost gateway. Each is told once, and once when it is over, in the app and as a notification.
+- **Graphs** of a node's battery and noise over a day, a week or a month, and the whole history as
+  a table (CSV) for a spreadsheet.
+- **New node over USB:** installs the firmware (`flash.rs`; nRF52 through the board's bootloader,
+  ESP32 through its boot ROM), then sets name, role and trusted key (`setup.rs`).
+- **Newer version:** asks GitHub once a day and shows a link; it installs nothing by itself.
+- Can keep running next to the clock when its window is closed (Settings, off at first).
 - `--gateway <port>` on the command line starts with that USB node as the gateway.
 
 The app works with the firmware as it is and does not change it.
@@ -49,7 +59,7 @@ paused while the app reads it.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| USB | read and gateway tested with the test tools | not tested | read, gateway and the window tested (in WSL) |
+| USB | read and gateway tested; installing firmware and set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
 | Bluetooth | pairing and read tested with the test tool; gateway not yet (see below) | not tested; the system asks for the PIN | not built: needs a BlueZ agent for the PIN |
 
 The window has not run on Windows: Smart App Control blocks unsigned programs, and after the

@@ -53,7 +53,7 @@ let startScript;
 /// A fresh page with empty storage; `start` sets the fake's snap, ports, ble, read, placed, fail.
 async function fresh(start = {}, storage = {}) {
   if (startScript) await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: startScript });
-  const src = `if (location.href.startsWith('http')) { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(storage)}); window.__START = ${JSON.stringify({ snap: F.mesh(), ...start })}; ${F.BACKEND} }`;
+  const src = `if (location.href.startsWith('http')) { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(storage)}); window.__START = ${JSON.stringify({ snap: F.mesh(), conf: F.conf(), graphs: F.graphs(), done: F.done(), ...start })}; ${F.BACKEND} }`;
   startScript = (await cdp('Page.addScriptToEvaluateOnNewDocument', { source: src })).identifier;
   await cdp('Page.navigate', { url: 'about:blank' }); await cdp('Page.navigate', { url: URL_ });
   await until(`document.readyState === 'complete' && window.fake && fake.calls.some(c => c[0] === 'placed_list') && typeof gw !== 'undefined' && !!gw`); await sleep(30);
@@ -85,6 +85,10 @@ const staged = o => sending({ phase: 'staged', have: 1834, text: 'Complete. Read
 const installing = (at, o, state) => sending({ phase: 'installing', have: 1834, text: 'The node holds the whole image.', eta_s: null, install: F.install(at, o, state) });
 const withNode = (id, o, snap = F.mesh()) => { Object.assign(snap.nodes[id], o); return snap; };
 
+const ALERTS = () => [F.alert({ ts: Math.floor(Date.now() / 1000) - 600, text: 'Ridge has not been heard for 30 minutes.' }), F.alert({ ts: 1000, kind: 'battery', text: 'Barn: the battery is down to 18% (3.58 V).', over_ts: 5000 })];
+const choose = (sel, v) => ev(`(e => { e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('change')); })(document.querySelector(${JSON.stringify(sel)}))`);
+const event = (name, payload) => ev(`fake.on[${JSON.stringify(name)}]({ payload: ${JSON.stringify(payload)} })`);
+
 // Every situation a person can be in, for the tests that go through all of them.
 const STATES = {
   'no gateway': () => fresh({ snap: F.nothing(), ports: [F.port()], ble: [F.ble(), F.ble({ address: '11:22:33:44:55:66', name: 'RLM-New', paired: false })] }).then(() => click('#scan')),
@@ -109,6 +113,11 @@ const STATES = {
   'installing': () => fresh({ snap: installing(1) }).then(() => click('#tab-fw')),
   'new firmware on trial': () => fresh({ snap: installing(4, { mood: 'good', title: 'The node runs 0.20.0', trial_until: Math.floor(Date.now() / 1000) + 400 }) }).then(() => click('#tab-fw')),
   'install went back': () => fresh({ snap: installing(3, { mood: 'warn', title: 'The node went back to its old firmware', over: true }, 'bad') }).then(() => click('#tab-fw')),
+  'connecting again': () => fresh({ snap: F.mesh({ running: false, retrying: 'it is not plugged in' }) }),
+  'alerts dialog': () => fresh({ alerts: ALERTS() }).then(() => click('#alertbtn')),
+  'settings dialog': () => fresh().then(() => click('#setbtn')),
+  'a newer version': () => fresh({ update: F.update() }).then(() => until(`!document.querySelector('#updbar').hidden`)),
+  'install question over USB': () => fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })] }).then(() => press('Install firmware…')).then(() => choose('#fl-board', 'heltec-v4-esp32s3')),
   'key dialog': () => fresh().then(() => click('#keybtn')),
   'about dialog': () => fresh().then(() => click('#aboutbtn')),
   'node read over USB': () => fresh({ snap: F.nothing(), ports: [F.port()], read: F.nodeRead({ node: F.info() }) }).then(() => press('Read')),
@@ -218,6 +227,102 @@ const tests = {
     await fresh({ fail: { node_remove: 'A firmware update to this node is running' } }); await pickNode(NEAR); await click('#rmnode'); await click('#rmnode'); assert.match(await text('#rmmsg'), /update to this node/); assert.match(await text('#leftbd table'), /Ridge/);
   },
   async 'the window opens inside the screen'() { assert.ok(WIN.preventOverflow && WIN.center); },
+  // ---- reconnecting ----
+  async 'a lost gateway: the app says it keeps trying, why, and can be told to stop'() {
+    await fresh(); await emit(F.mesh({ running: false, retrying: 'it is not plugged in', error: 'Lost the USB connection' }));
+    assert.match(await text('#gwbar'), /Connecting to the gateway again.*not plugged in/); assert.match(await text('#leftbd'), /Ridge/); assert.equal(await text('#gwstop'), 'Stop trying');
+    await click('#gwstop'); assert.equal((await calls('gateway_stop')).length, 1);
+    await emit(F.mesh({ running: false })); assert.match(await text('#gwbar'), /No gateway/); assert.ok(!await seen('#gwstop'));
+    await emit(F.mesh()); assert.equal(await text('#gwstop'), 'Stop gateway');
+  },
+  async 'a board plugged in is read, but not while the app reconnects or installs'() {
+    await fresh({ snap: F.nothing(), read: F.nodeRead({ node: F.info() }) }); await ev(`fake.plug(${JSON.stringify([F.port()])})`); await sleep(60); assert.equal((await calls('read_node')).length, 1);
+    await fresh({ snap: F.mesh({ running: false, retrying: 'it is not plugged in' }) }); await ev(`fake.plug(${JSON.stringify([F.port()])})`); await sleep(60); assert.deepEqual(await calls('read_node'), []);
+    await fresh({ snap: F.nothing(), ports: [F.port()] }); await press('Install firmware…'); await ev(`fake.plug(${JSON.stringify([F.port(), F.port({ name: 'COM8' })])})`); await sleep(60); assert.deepEqual(await calls('read_node'), []);
+  },
+  // ---- alerts ----
+  async 'alerts: counted while they last, read once, listed with their end'() {
+    await fresh(); assert.equal(await text('#alertbtn'), 'Alerts'); await click('#alertbtn'); assert.match(await text('#alertlist'), /None so far/); await click('#alertclose');
+    await event('alerts', ALERTS()); assert.equal(await text('#alertbtn'), 'Alerts (1)'); assert.ok(await ev(`document.querySelector('#alertbtn').classList.contains('fresh')`));
+    await click('#alertbtn'); assert.match(await text('#alertlist'), /now Ridge has not been heard for 30 minutes.*Barn.*over/); assert.ok(!await ev(`document.querySelector('#alertbtn').classList.contains('fresh')`));
+    await event('alerts', ALERTS().map(a => ({ ...a, over_ts: 9 }))); assert.doesNotMatch(await text('#alertlist'), /now Ridge/); assert.equal(await text('#alertbtn'), 'Alerts');
+    await fresh({ alerts: [F.alert({ ts: 5, text: '<img src=x onerror=alert(1)>' })] }); await click('#alertbtn'); assert.match(await text('#alertlist'), /<img/);
+  },
+  // ---- the app's settings ----
+  async 'settings of the app are shown, changed and refused with the reason'() {
+    await fresh({ conf: F.conf({ silent_min: 45, notify: false }) }); await click('#setbtn');
+    assert.deepEqual(await ev(`['c-silent-min', 'c-batt-pct', 'c-noise-db'].map(i => document.getElementById(i).value)`), ['45', '20', '10']);
+    assert.deepEqual(await ev(`['c-reconnect', 'c-background', 'c-notify', 'c-silent'].map(i => document.getElementById(i).checked)`), [true, false, false, true]);
+    await click('#c-background'); await type('#c-batt-pct', '35'); await click('#confsave');
+    assert.deepEqual(await calls('settings_set'), [{ value: F.conf({ silent_min: 45, notify: false, background: true, batt_pct: 35 }) }]); assert.ok(!await seen('#confdlg'));
+    await click('#setbtn'); assert.equal(await ev(`document.getElementById('c-batt-pct').value`), '35'); await type('#c-batt-pct', '50'); await click('#confno'); assert.equal((await calls('settings_set')).length, 1);
+    await fresh({ fail: { settings_set: 'Battery below: 5 to 80%' } }); await click('#setbtn'); await click('#confsave'); assert.match(await text('#confmsg'), /5 to 80%/); assert.ok(await seen('#confdlg'));
+  },
+  async 'the history can be saved as a table'() {
+    await fresh(); await click('#setbtn'); await click('#export'); assert.match(await text('#exportmsg'), /Saved as C:.Users.me.Downloads.RLM-history-1.csv/);
+    await fresh({ fail: { history_export: 'Could not write it' } }); await click('#setbtn'); await click('#export'); assert.match(await text('#exportmsg'), /Could not write/);
+  },
+  // ---- newer versions ----
+  async 'a newer version is said once a day, can be opened or skipped'() {
+    await fresh({ update: F.update() }); await until(`!document.querySelector('#updbar').hidden`); assert.match(await text('#updbar'), /RLM 9.9.9 is out/);
+    await click('#updget'); assert.deepEqual(await calls('open_page'), [{ url: F.update().url }]); await click('#updno'); assert.ok(!await seen('#updbar'));
+    const today = String(Math.floor(Date.now() / 1000) - 3600);
+    await fresh({ update: F.update() }, { updasked: today }); await sleep(60); assert.deepEqual(await calls('update_check'), []); assert.ok(!await seen('#updbar'));
+    await click('#aboutbtn'); await click('#updask'); assert.match(await text('#updmsg'), /9.9.9 is out/);
+    await fresh({ update: F.update() }, { updskip: '9.9.9' }); await sleep(60); assert.ok(!await seen('#updbar'), 'skipped');
+    await fresh({ conf: F.conf({ update_check: false }) }); await sleep(60); assert.deepEqual(await calls('update_check'), []);
+    await click('#aboutbtn'); await click('#updask'); assert.match(await text('#updmsg'), /newest version/);
+  },
+  // ---- graphs ----
+  async 'a node shows its battery and noise over time'() {
+    await fresh(); await pickNode(NEAR); await until(`document.querySelectorAll('#graphs svg').length === 2`);
+    assert.deepEqual(await calls('node_history'), [{ id: NEAR, days: 7 }]);
+    assert.match(await text('#g-batt'), /Battery lowest 3\.\d\d V, highest 4\.\d\d V/); assert.match(await text('#g-noise'), /Noise lowest -1\d\d dBm, highest -84 dBm/);
+    assert.equal(await ev(`document.querySelectorAll('#g-batt path.line').length`), 2, 'no line across the day without readings');
+    // everything drawn is inside the picture
+    assert.deepEqual(await ev(`[...document.querySelectorAll('#graphs svg')].flatMap(s => { const b = s.getBoundingClientRect(); return [...s.querySelectorAll('text, path, circle:not([visibility])')].filter(e => { const r = e.getBoundingClientRect(); return r.left < b.left - 1 || r.right > b.right + 1 || r.top < b.top - 1 || r.bottom > b.bottom + 1; }).map(e => e.textContent || e.tagName); })`), []);
+    await click('#gdays [data-d="1"]'); assert.deepEqual((await calls('node_history'))[1], { id: NEAR, days: 1 });
+  },
+  async 'pointing at a graph, or the arrow keys, give the value and time'() {
+    await fresh(); await pickNode(NEAR); await until(`document.querySelectorAll('#graphs svg').length === 2`);
+    const p = await ev(`(() => { const e = document.querySelector('#g-batt svg'); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 3, r.y + 50]; })()`);
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p[0], y: p[1] }); assert.match(await text('#g-batt .gtip'), /^\d\.\d\d V .*\d\d/);
+    const before = await text('#g-batt .gtip'); await ev(`(() => { const e = document.querySelector('#g-batt svg'); for (let i = 0; i < 5; i++) e.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' })); })()`); assert.notEqual(await text('#g-batt .gtip'), before);
+    await ev(`document.querySelector('#graphs details').open = true`); assert.ok(await ev(`document.querySelectorAll('#g-table tbody tr').length`) > 150);
+  },
+  async 'graphs with nothing or one reading, and of the node chosen last'() {
+    const none = { ...F.graphs(), batt: [], noise: [] }; await fresh({ graphs: none }); await pickNode(NEAR); await until(`/no readings/.test(document.querySelector('#g-batt').textContent)`); assert.match(await text('#g-noise'), /node firmware 0.22.0-2/);
+    await fresh({ graphs: { ...none, batt: F.graphs().batt.slice(-1) } }); await pickNode(NEAR); await until(`!!document.querySelector('#g-batt svg')`); assert.doesNotMatch(await ev(`document.querySelector('#graphs').innerHTML`), /NaN|undefined|Infinity/);
+    await fresh(); await pickNode(NEAR); await pickNode(FAR); await sleep(60); assert.equal(await ev(`document.querySelector('#graphs').dataset.id`), FAR); assert.equal((await calls('node_history')).at(-1).id, FAR);
+    // a fresh report of the mesh leaves the graphs alone
+    await ev(`document.querySelector('#g-batt').dataset.mark = '1'`); await emit(F.mesh()); assert.equal(await ev(`document.querySelector('#g-batt').dataset.mark`), '1');
+  },
+  // ---- a new node over USB ----
+  async 'a node read over USB can be set up: name, role, key'() {
+    const start = { ports: [F.port()], read: F.nodeRead({ node: F.info() }), done: F.done({ pin: '123456' }) };
+    await fresh({ snap: { ...F.nothing(), key_pub: F.mesh().key_pub }, ...start }); await press('Read'); assert.equal(await ev(`document.getElementById('su-role').value`), 'repeater');
+    await type('#su-name', 'Porch'); await choose('#su-role', 'companion'); await click('#su-go');
+    assert.deepEqual(await calls('node_setup'), [{ port: 'COM7', plan: { name: 'Porch', role: 'companion', trust: true } }]); assert.match(await text('#su-msg'), /Done.*PIN 123456/);
+    await fresh({ snap: F.nothing(), ...start }); await press('Read'); assert.ok(!await enabled('#su-trust')); assert.match(await text('#setup'), /Load the controller key first/);
+    await type('#su-name', ' '); await choose('#su-role', ''); await click('#su-go'); assert.match(await text('#su-msg'), /Nothing to set/); assert.deepEqual(await calls('node_setup'), []);
+    await fresh({ snap: F.nothing(), ...start, fail: { node_setup: 'The node did not confirm the name.' } }); await press('Read'); await click('#su-go'); assert.match(await text('#su-msg'), /did not confirm/); assert.ok(await enabled('#su-go'));
+    await fresh({ snap: F.nothing(), ble: [F.ble()], read: F.nodeRead({ node: F.info() }) }); await click('#scan'); await press('Read'); assert.ok(!await seen('#setup'), 'set-up is over USB only');
+  },
+  async 'firmware goes on a board over USB, then it can be set up'() {
+    await fresh({ snap: F.nothing(), ports: [F.port({ serial: 'S1' })], read: F.nodeRead({ node: F.info() }) }); await press('Install firmware…');
+    assert.match(await text('#fl-ver'), /0\.20\.0/); assert.ok(!await enabled('#fl-go')); assert.ok(!await seen('#fl-erase')); assert.match(await text('#fl-board'), /RAK WisBlock 4631/); assert.doesNotMatch(await text('#fl-board'), /T-Deck/);
+    await choose('#fl-board', 'rak-4631-nrf52840'); await click('#fl-go'); assert.deepEqual(await calls('node_flash'), [{ port: 'COM7', board: 'rak-4631-nrf52840', erase: false }]);
+    assert.match(await text('#fl-msg'), /on the board/); assert.ok(!await seen('#fl-go'));
+    await ev(`fake.plug([])`); await click('#fl-read'); assert.match(await text('#fl-msg'), /not come back yet/);
+    await ev(`fake.plug(${JSON.stringify([F.port({ name: 'COM3' }), F.port({ name: 'COM9', serial: 'S1' })])})`); await click('#fl-read'); assert.deepEqual((await calls('read_node')).at(-1), { port: 'COM9' }); assert.ok(await seen('#setup'));
+  },
+  async 'while firmware is written the window cannot be closed, and a failure says what to do'() {
+    await fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })], slow: { node_flash: 400 }, fail: { node_flash: 'The board does not take the firmware. Hold its BOOT button' } }); await press('Install firmware…');
+    assert.ok(await seen('#fl-erase')); assert.match(await text('#fl-board'), /T-Deck/); await choose('#fl-board', 'heltec-v4-esp32s3'); await click('#fl-erase'); await click('#fl-go');
+    await event('flash', F.flash({ pct: 42 })); assert.match(await text('#fl-msg'), /Writing the firmware, 42%.*Leave the board plugged in/); assert.ok(!await enabled('#fl-close')); assert.ok(!await seen('#fl-board'));
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); assert.ok(await seen('#flashdlg'), 'Escape closed it');
+    await until(`/BOOT button/.test(document.querySelector('#fl-msg').textContent)`); assert.ok(await enabled('#fl-close')); assert.ok(await enabled('#fl-go')); assert.ok(await seen('#fl-board')); assert.equal((await calls('node_flash'))[0].erase, true);
+  },
   async 'without a key nothing can be sent'() {
     const snap = F.mesh({ key_pub: null }); for (const v of Object.values(snap.nodes)) v.acl = '';
     await fresh({ snap }); await pickNode(NEAR); assert.match(await text('#settings'), /load the controller key/); await click('#tab-fw'); await pickNode(NEAR); assert.ok(!await enabled('#fwsend')); assert.match(await text('#fwprog'), /Load the controller key/);

@@ -313,9 +313,9 @@ Flash it over the bottom USB-C port, with an antenna on. The C6 needs Arduino co
 board alone builds on pioarduino's platform. Its radio module has a crystal, not a TCXO, and
 is corrected the same way as the T-LoRa's. No battery reading: the badge has no way to measure it.
 
-The browser flasher writes all four ESP32 files. By hand, `<board>.bin` alone does not start:
-bootloader at `0x0` (`0x1000` on the T-LoRa V2.1), partitions at `0x8000`, bootapp0 at `0xE000`
-and `<board>.bin` at `0x10000`.
+The browser flasher and the desktop app write all the ESP32 files themselves. By hand, use the one
+file that holds them all: `esptool write-flash 0x0 <board>-full.bin`. Name, key and settings stay.
+(`<board>.bin` alone is the application, for `0x10000`, and does not start by itself.)
 
 The **Heltec V4** is sold with the V3's OLED, with a colour screen or with none. It looks for the
 OLED at start-up and shows the page if one answers. The colour screen is not used yet.
@@ -385,8 +385,9 @@ A repeater has no host and is meant to be left alone on a mast.
   been measured yet. See [`docs/idle-power.md`](docs/idle-power.md).
 - **Low-battery cut-off** (`lowbatt <cut mV> [<resume mV>]`). Below the cut level the
   node turns its radio and Bluetooth off and only checks the battery once a minute. At
-  the resume level it restarts. A generic Pro Micro needs its battery reading calibrated first (in the desktop app, the web app or with `batt cal`), and the
-  cut-off stays inactive without it; the other boards know their battery circuit.
+  the resume level it restarts. A generic Pro Micro needs its battery reading calibrated first (in the desktop
+  app, the web app or with `batt cal`), and the cut-off stays inactive without it; the other
+  boards know their battery circuit.
 - **Watchdog.** A hardware watchdog restarts a node whose main loop hangs for 60 s.
 - **Remote settings.** With a controller key on the node, signed `SET` commands change
   its name, beacon period, sleep, cut-off and controller key over LoRa, and
@@ -416,6 +417,16 @@ minutes (154 bytes a second), no chunk sent twice, then swap, trial and confirma
 A transfer fills the channel while it runs. Not tried yet: more than one hop, a sleeping
 target. All
 nodes must still run the same version.
+
+## Desktop app
+
+[`app/`](app/README.md) is an app for Windows, macOS and Linux to set up and look after a mesh. It
+installs the firmware on a new board over USB and sets its name and role, then watches the whole
+mesh through one node: a list and a map, battery and noise over time, and alerts when a node goes
+silent, runs low or gets noisy. With a controller key it changes settings and updates firmware by
+radio. [Download it here](https://github.com/thatSFguy/reticulum-lora-mesh/releases).
+
+A node that hears badly: [what to check](docs/hardware-bringup.md#a-node-hears-badly).
 
 ## Control plane — the `rlmctl` controller
 

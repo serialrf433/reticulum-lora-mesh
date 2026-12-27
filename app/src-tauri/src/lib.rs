@@ -2,19 +2,26 @@
 //! The interface is `app/ui/index.html`; this is the native side: USB serial, Bluetooth, the
 //! read-only gateway and its history.
 
+pub mod alerts;
 pub mod ble;
 pub mod console;
 pub mod db;
+pub mod flash;
 pub mod fwup;
 pub mod gateway;
 pub mod install;
 pub mod keystore;
+pub mod link;
+pub mod settings;
+pub mod setup;
 pub mod sign;
 pub mod serial;
 mod tiles;
+pub mod update;
 mod watch;
 
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Emitter, Manager, State};
 
 struct AppState {
@@ -24,9 +31,61 @@ struct AppState {
     ks: Arc<Mutex<Option<keystore::KeyStore>>>,
     /// Its public half, for the gateway's snapshots
     key_pub: Arc<Mutex<Option<String>>>,
+    /// The gateway to hold, and why it is not connected
+    want: Arc<Mutex<Option<link::Target>>>,
+    why: Arc<Mutex<String>>,
+    /// Counts the operator's choices, so an attempt begun before the last one is dropped
+    choice: AtomicU64,
+    settings: Arc<Mutex<settings::Settings>>,
+    /// Held while a port is read, set up or flashed: the reconnecting waits meanwhile
+    usb: Arc<Mutex<()>>,
     dir: std::path::PathBuf,
     tile_cache: std::path::PathBuf,
 }
+
+/// Say why there is no connection, while the app keeps trying
+fn dress(mut s: gateway::Snapshot, want: &Mutex<Option<link::Target>>, why: &Mutex<String>, set: &Mutex<settings::Settings>) -> gateway::Snapshot {
+    if !s.running && want.lock().unwrap().is_some() && set.lock().unwrap().reconnect {
+        let why = why.lock().unwrap().clone();
+        s.retrying = Some(if why.is_empty() { s.error.clone().unwrap_or_default() } else { why });
+    }
+    s
+}
+
+impl AppState {
+    /// The mesh as the gateway sees it; without one, what the history knows
+    fn snapshot(&self) -> gateway::Snapshot {
+        let live = self.gw.lock().unwrap().as_ref().map(|g| g.snapshot());
+        let s = live.unwrap_or_else(|| {
+            let db = self.db.lock().unwrap();
+            gateway::Snapshot {
+                nodes: gateway::from_history(&db),
+                removed: db::removed(&db).unwrap_or_default(),
+                now: gateway::now(),
+                key_pub: self.key_pub.lock().unwrap().clone(),
+                ..Default::default()
+            }
+        });
+        dress(s, &self.want, &self.why, &self.settings)
+    }
+
+    /// The operator chose a gateway (or none): remember it for the next start
+    fn choose(&self, t: Option<link::Target>) {
+        self.choice.fetch_add(1, Ordering::SeqCst);
+        self.why.lock().unwrap().clear();
+        *self.want.lock().unwrap() = t.clone();
+        let mut s = self.settings.lock().unwrap();
+        s.gateway = t;
+        let _ = s.save(&self.dir);
+    }
+
+    /// Whether this port belongs to the gateway, connected or awaited
+    fn is_gateway_port(&self, port: &str) -> bool {
+        matches!(&*self.want.lock().unwrap(), Some(link::Target::Usb { port: p, .. }) if p == port)
+    }
+}
+
+const GATEWAY_PORT: &str = "This node is the gateway. Press Stop gateway first.";
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -39,8 +98,14 @@ fn list_ports() -> Result<Vec<serial::PortInfo>, String> {
 
 /// Read one node over USB (blocking serial work runs off the UI thread)
 #[tauri::command]
-async fn read_node(port: String) -> Result<serial::NodeRead, String> {
-    tauri::async_runtime::spawn_blocking(move || serial::read_node(&port)).await.map_err(err)?
+async fn read_node(state: State<'_, AppState>, port: String) -> Result<serial::NodeRead, String> {
+    let usb = state.usb.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _busy = usb.lock().unwrap_or_else(|e| e.into_inner());
+        serial::read_node(&port)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Look for nodes over Bluetooth
@@ -62,11 +127,16 @@ async fn ble_unpair(address: String) -> Result<(), String> {
 
 // ---- Gateway ----
 
-fn start_gateway(app: tauri::AppHandle, st: &AppState, conn: Box<dyn serial::Conn>) {
+fn start_gateway(app: tauri::AppHandle, st: &AppState, conn: Box<dyn serial::Conn>, again: bool) {
+    let mut known = gateway::from_history(&st.db.lock().unwrap());
     if let Some(old) = st.gw.lock().unwrap().take() {
         old.stop();
+        if again {
+            known = old.hand_over();
+        }
     }
-    let known = gateway::from_history(&st.db.lock().unwrap());
+    st.why.lock().unwrap().clear();
+    let (want, why, set) = (st.want.clone(), st.why.clone(), st.settings.clone());
     let ks = st.ks.clone();
     let acl: gateway::Acl = Arc::new(move |v: &gateway::NodeView| {
         let ks = ks.lock().unwrap();
@@ -95,7 +165,7 @@ fn start_gateway(app: tauri::AppHandle, st: &AppState, conn: Box<dyn serial::Con
         Some((sign::ctrlsend(&msg), pending("Transmit power", &value, sign::CMD_POWER, counter, Some(dbm), true, row)))
     });
     let g = gateway::start(conn, st.db.clone(), known, acl, st.key_pub.clone(), keeper, move |snap| {
-        let _ = app.emit("gateway", snap);
+        let _ = app.emit("gateway", dress(snap, &want, &why, &set));
     });
     *st.gw.lock().unwrap() = Some(g);
 }
@@ -115,9 +185,295 @@ fn pending(what: &str, value: &str, cmd: u8, counter: u32, dbm: Option<i32>, kee
 }
 
 fn emit_state(app: &tauri::AppHandle, st: &AppState) {
-    if let Some(g) = st.gw.lock().unwrap().as_ref() {
-        let _ = app.emit("gateway", g.snapshot());
+    let _ = app.emit("gateway", st.snapshot());
+}
+
+/// Open the connection to a gateway; may take a while
+fn open(t: &link::Target) -> Result<Box<dyn serial::Conn>, String> {
+    Ok(match t {
+        link::Target::Usb { port, .. } => Box::new(serial::open_usb(port)?),
+        link::Target::Ble { address } => Box::new(ble::open_conn(address, None)?),
+    })
+}
+
+/// Reconnecting (`link.rs`), for the running app
+struct Keeper(tauri::AppHandle);
+
+impl link::Host for Keeper {
+    fn wanted(&self) -> Option<link::Target> {
+        let st = self.0.state::<AppState>();
+        let on = st.settings.lock().unwrap().reconnect;
+        let t = st.want.lock().unwrap().clone();
+        t.filter(|_| on)
     }
+    fn connected(&self) -> bool {
+        self.0.state::<AppState>().gw.lock().unwrap().as_ref().is_some_and(|g| g.state.lock().unwrap().running)
+    }
+    fn ports(&self) -> Vec<serial::PortInfo> {
+        serial::list_ports().unwrap_or_default()
+    }
+    fn connect(&self, t: &link::Target) -> Result<(), String> {
+        let st = self.0.state::<AppState>();
+        let Ok(_busy) = st.usb.try_lock() else { return Err("another node is being read or set up".into()) };
+        let choice = st.choice.load(Ordering::SeqCst);
+        let conn = open(t)?;
+        if st.choice.load(Ordering::SeqCst) != choice {
+            return Ok(()); // the operator chose something else meanwhile
+        }
+        *st.want.lock().unwrap() = Some(t.clone()); // the port may be another one now
+        start_gateway(self.0.clone(), &st, conn, true);
+        Ok(())
+    }
+    fn waiting(&self, why: &str) {
+        let st = self.0.state::<AppState>();
+        if st.want.lock().unwrap().is_none() {
+            return;
+        }
+        let new = std::mem::replace(&mut *st.why.lock().unwrap(), why.into()) != why;
+        if new {
+            emit_state(&self.0, &st);
+        }
+    }
+}
+
+fn keep_connected(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let (k, mut r) = (Keeper(app), link::Retry::default());
+        loop {
+            link::tick(&k, &mut r, gateway::now());
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
+}
+
+/// Alerts (`alerts.rs`): look every 10 s, keep them, show them
+fn keep_watch(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let st = app.state::<AppState>();
+        let open = db::alerts(&st.db.lock().unwrap()).unwrap_or_default().into_iter().filter(|a| a.over_ts.is_none()).map(|a| (a.id, a.kind)).collect();
+        let mut w = alerts::Watch::new(open);
+        let usual = Mutex::new(std::collections::BTreeMap::<String, (u64, Option<i32>)>::new());
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            let now = gateway::now();
+            let s = st.snapshot();
+            let cfg = st.settings.lock().unwrap().clone();
+            let wanted = st.want.lock().unwrap().is_some();
+            let usual_of = |id: &str| {
+                let mut u = usual.lock().unwrap();
+                let e = u.entry(id.to_string()).or_default();
+                if now >= e.0 + 3600 {
+                    *e = (now, db::usual_noise(&st.db.lock().unwrap(), id, now));
+                }
+                e.1
+            };
+            let news = w.check(&s, &cfg, wanted, &usual_of, now);
+            let mut changed = !news.is_empty();
+            {
+                let db = st.db.lock().unwrap();
+                for n in &news {
+                    let _ = db::add_news(&db, now, n);
+                }
+                let still = |id: &str, kind: &str| {
+                    !s.removed.contains_key(id)
+                        && match kind {
+                            alerts::SILENT => cfg.alert_silent,
+                            alerts::BATT => cfg.alert_batt,
+                            alerts::NOISE => cfg.alert_noise,
+                            _ => wanted,
+                        }
+                };
+                changed |= db::close_alerts(&db, now, &still).unwrap_or(false);
+            }
+            if changed {
+                let _ = app.emit("alerts", db::alerts(&st.db.lock().unwrap()).unwrap_or_default());
+            }
+            if cfg.notify {
+                use tauri_plugin_notification::NotificationExt;
+                for n in &news {
+                    let _ = app.notification().builder().title("RLM").body(&n.text).show();
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn alerts_list(state: State<'_, AppState>) -> Result<Vec<db::Alert>, String> {
+    db::alerts(&state.db.lock().unwrap())
+}
+
+// ---- Settings of the app ----
+
+#[tauri::command]
+fn settings_get(state: State<'_, AppState>) -> settings::Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn settings_set(app: tauri::AppHandle, state: State<'_, AppState>, value: settings::Settings) -> Result<(), String> {
+    value.check()?;
+    let background = value.background;
+    if background {
+        tray(&app)?;
+    }
+    {
+        let mut s = state.settings.lock().unwrap();
+        let gateway = s.gateway.clone(); // not the page's to change
+        let new = settings::Settings { gateway, ..value };
+        new.save(&state.dir)?;
+        *s = new;
+    }
+    if !background {
+        let _ = app.remove_tray_by_id("rlm");
+    }
+    emit_state(&app, &state);
+    Ok(())
+}
+
+fn show(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// The icon next to the clock, while the app may run without its window
+fn tray(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    if app.tray_by_id("rlm").is_some() {
+        return Ok(());
+    }
+    let open = MenuItem::with_id(app, "open", "Open RLM", true, None::<&str>).map_err(err)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>).map_err(err)?;
+    let menu = Menu::with_items(app, &[&open, &quit]).map_err(err)?;
+    let mut b = TrayIconBuilder::with_id("rlm").tooltip("RLM").menu(&menu).show_menu_on_left_click(false);
+    if let Some(i) = app.default_window_icon() {
+        b = b.icon(i.clone());
+    }
+    b.on_menu_event(|app, e| match e.id().as_ref() {
+        "open" => show(app),
+        "quit" => app.exit(0),
+        _ => {}
+    })
+    .on_tray_icon_event(|t, e| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            show(t.app_handle());
+        }
+    })
+    .build(app)
+    .map(|_| ())
+    .map_err(|e| format!("Could not put the app next to the clock: {e}"))
+}
+
+// ---- Newer version ----
+
+#[tauri::command]
+async fn update_check() -> Result<Option<update::Update>, String> {
+    tauri::async_runtime::spawn_blocking(update::check).await.map_err(err)?
+}
+
+/// Open one of the project's release pages in the browser; nothing else
+#[tauri::command]
+fn open_page(url: String) -> Result<(), String> {
+    let rest = url.strip_prefix(update::PAGES).ok_or("Not a page of this project")?;
+    if !rest.bytes().all(|c| c.is_ascii_alphanumeric() || b"/.-".contains(&c)) {
+        return Err("Not a page of this project".into());
+    }
+    open::that_detached(&url).map_err(err)
+}
+
+// ---- History ----
+
+#[tauri::command]
+fn node_history(state: State<'_, AppState>, id: String, days: u32) -> Result<db::Graphs, String> {
+    db::graphs(&state.db.lock().unwrap(), &id, days.clamp(1, 365), gateway::now())
+}
+
+/// Write the whole history as a table to the Downloads folder; returns the file's path
+#[tauri::command]
+fn history_export(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let text = db::csv(&state.db.lock().unwrap())?;
+    let dir = app.path().download_dir().unwrap_or_else(|_| state.dir.clone());
+    let file = dir.join(format!("RLM-history-{}.csv", gateway::now()));
+    std::fs::write(&file, text).map_err(|e| format!("Could not write {}: {e}", file.display()))?;
+    Ok(file.display().to_string())
+}
+
+// ---- A new node, over USB ----
+
+/// Put a board's firmware on it. Progress goes out as "flash" events.
+#[tauri::command]
+async fn node_flash(app: tauri::AppHandle, state: State<'_, AppState>, port: String, board: String, erase: bool) -> Result<(), String> {
+    if state.is_gateway_port(&port) {
+        return Err(GATEWAY_PORT.into());
+    }
+    let usb = state.usb.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _busy = usb.lock().unwrap_or_else(|e| e.into_inner());
+        let tell = |phase: &str, text: &str, pct: u32| {
+            let _ = app.emit("flash", flash::View { phase: phase.into(), text: text.into(), pct });
+        };
+        let r = (|| {
+            let fam = flash::family_of(&board)?;
+            let at = serial::list_ports()?.into_iter().find(|p| p.name == port).ok_or("The board was unplugged")?;
+            if at.family != fam {
+                return Err("The chosen firmware is for another kind of board than the one plugged in.".to_string());
+            }
+            tell("working", "Downloading the firmware", 0);
+            let mut told = |t: &str, pct: u32| tell("working", t, pct);
+            match fam {
+                serial::Family::Nrf52 => {
+                    let d = flash::parse_dfu(&fw_get(&format!("{board}.dfu.json"), 4 * 1024 * 1024)?)?;
+                    flash::nrf52(&at, &d, &mut told)
+                }
+                serial::Family::Esp32 => {
+                    let m = flash::parse_manifest(&fw_get(&format!("{board}.manifest.json"), 100_000)?, &board)?;
+                    let mut files = Vec::new();
+                    for (n, at) in m.parts {
+                        let d = fw_get(&n, 16 * 1024 * 1024)?;
+                        files.push((n, at, d));
+                    }
+                    flash::esp32(&at, &m.chip, &flash::esp_plan(files, erase)?, &mut told)
+                }
+            }
+        })();
+        match &r {
+            Ok(()) => tell("done", "The firmware is on the board. It is starting now.", 100),
+            Err(e) => tell("failed", e, 0),
+        }
+        r
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Name, role and trusted key of a node on USB. Progress goes out as "setup" events.
+#[tauri::command]
+async fn node_setup(app: tauri::AppHandle, state: State<'_, AppState>, port: String, plan: setup::Plan) -> Result<setup::Done, String> {
+    if state.is_gateway_port(&port) {
+        return Err(GATEWAY_PORT.into());
+    }
+    let (usb, key, trust, app2) = (state.usb.clone(), state.key_pub.lock().unwrap().clone(), plan.trust, app.clone());
+    let done = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = usb.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = serial::Setup::open(&port)?;
+        setup::run(&mut c, &plan, key.as_deref(), &mut |t| {
+            let _ = app2.emit("setup", t);
+        })
+    })
+    .await
+    .map_err(err)??;
+    if trust {
+        // the node on this cable trusts this key now: approve it here as well
+        if let Some(ks) = state.ks.lock().unwrap().as_mut() {
+            ks.approve_id(&done.id)?;
+        }
+        emit_state(&app, &state);
+    }
+    Ok(done)
 }
 
 // ---- Controller key ----
@@ -265,7 +621,7 @@ async fn fw_start(
         let g = gw.as_ref().ok_or("The gateway is not connected")?;
         let v = g.check(&id)?;
         if v.is_gateway {
-            return Err("This node is the gateway: update it over USB with the web flasher".into());
+            return Err("This node is the gateway: update it over USB (Nearby nodes, Install firmware)".into());
         }
     }
     // the version is read with the image, and believed only if it is in it
@@ -338,52 +694,57 @@ fn fw_install(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), S
     Ok(())
 }
 
-/// Hold a node open over USB and see the mesh through it (read-only)
+/// Hold a node open over USB and see the mesh through it
 #[tauri::command]
 async fn gateway_start_usb(app: tauri::AppHandle, state: State<'_, AppState>, port: String) -> Result<(), String> {
-    if let Some(old) = state.gw.lock().unwrap().take() {
-        old.stop();
-        std::thread::sleep(std::time::Duration::from_millis(400));
-    }
-    let conn = tauri::async_runtime::spawn_blocking(move || serial::open_usb(&port)).await.map_err(err)??;
-    start_gateway(app, &state, Box::new(conn));
-    Ok(())
+    let p = serial::list_ports()?.into_iter().find(|p| p.name == port).ok_or_else(|| format!("{port} is not a supported board, or it was unplugged"))?;
+    start_chosen(app, &state, link::Target::usb(&p), None).await
 }
 
 /// Hold a node open over Bluetooth; pairs first when a PIN is given
 #[tauri::command]
 async fn gateway_start_ble(app: tauri::AppHandle, state: State<'_, AppState>, address: String, pin: Option<String>) -> Result<(), String> {
+    start_chosen(app, &state, link::Target::Ble { address }, pin).await
+}
+
+async fn start_chosen(app: tauri::AppHandle, state: &AppState, t: link::Target, pin: Option<String>) -> Result<(), String> {
+    state.choose(None);
+    let choice = state.choice.load(Ordering::SeqCst);
     if let Some(old) = state.gw.lock().unwrap().take() {
         old.stop();
     }
-    let conn = tauri::async_runtime::spawn_blocking(move || ble::open_conn(&address, pin.as_deref())).await.map_err(err)??;
-    start_gateway(app, &state, Box::new(conn));
+    let (t2, usb) = (t.clone(), state.usb.clone());
+    let conn = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = usb.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::sleep(std::time::Duration::from_millis(400)); // the old connection closes
+        match (&t2, pin) {
+            (link::Target::Ble { address }, Some(pin)) => ble::open_conn(address, Some(&pin)).map(|c| Box::new(c) as Box<dyn serial::Conn>),
+            _ => open(&t2),
+        }
+    })
+    .await
+    .map_err(err)??;
+    if state.choice.load(Ordering::SeqCst) != choice {
+        return Ok(()); // another gateway was chosen, or none, while this one connected
+    }
+    state.choose(Some(t));
+    start_gateway(app, state, conn, false);
     Ok(())
 }
 
 #[tauri::command]
-fn gateway_stop(state: State<'_, AppState>) {
+fn gateway_stop(app: tauri::AppHandle, state: State<'_, AppState>) {
+    state.choose(None);
     if let Some(g) = state.gw.lock().unwrap().take() {
         g.stop();
     }
+    emit_state(&app, &state);
 }
 
 /// The current view; with no gateway running, what the history knows
 #[tauri::command]
 fn gateway_state(state: State<'_, AppState>) -> gateway::Snapshot {
-    match state.gw.lock().unwrap().as_ref() {
-        Some(g) => g.snapshot(),
-        None => {
-            let db = state.db.lock().unwrap();
-            gateway::Snapshot {
-                nodes: gateway::from_history(&db),
-                removed: db::removed(&db).unwrap_or_default(),
-                now: gateway::now(),
-                key_pub: state.key_pub.lock().unwrap().clone(),
-                ..Default::default()
-            }
-        }
-    }
+    state.snapshot()
 }
 
 /// Ask this node for its status next (still within the airtime budget)
@@ -468,8 +829,34 @@ fn tiles_clear(state: State<'_, AppState>) -> Result<(), String> {
     }
 }
 
+/// A size remembered from a larger screen must not reach outside this one
+fn fit(w: &tauri::WebviewWindow) {
+    let (Ok(Some(m)), Ok(inner), Ok(outer)) = (w.current_monitor(), w.inner_size(), w.outer_size()) else { return };
+    let room = m.work_area().size;
+    let (dw, dh) = (outer.width.saturating_sub(room.width), outer.height.saturating_sub(room.height));
+    if dw > 0 || dh > 0 {
+        let _ = w.set_size(tauri::PhysicalSize::new(inner.width - dw.min(inner.width), inner.height - dh.min(inner.height)));
+        let _ = w.set_position(m.work_area().position);
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
+        // first: a second start only brings the running app forward
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_notification::init())
+        .plugin({
+            use tauri_plugin_window_state::StateFlags as F;
+            tauri_plugin_window_state::Builder::default().with_state_flags(F::SIZE | F::POSITION | F::MAXIMIZED).build()
+        })
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if w.state::<AppState>().settings.lock().unwrap().background && w.app_handle().tray_by_id("rlm").is_some() {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("tiles", |ctx, request, responder| {
             let cache = ctx.app_handle().state::<AppState>().tile_cache.clone();
             std::thread::spawn(move || responder.respond(tiles::serve(cache, request)));
@@ -480,27 +867,41 @@ pub fn run() {
             let db = db::open(&dir.join("history.sqlite"))?;
             let ks = keystore::KeyStore::open(&dir).unwrap_or(None);
             let key_pub = ks.as_ref().map(|k| k.pub_hex());
+            let set = settings::Settings::load(&dir);
             app.manage(AppState {
                 db: Arc::new(Mutex::new(db)),
                 gw: Mutex::new(None),
                 ks: Arc::new(Mutex::new(ks)),
                 key_pub: Arc::new(Mutex::new(key_pub)),
+                want: Arc::new(Mutex::new(None)),
+                why: Default::default(),
+                choice: AtomicU64::new(0),
+                settings: Arc::new(Mutex::new(set.clone())),
+                usb: Default::default(),
                 dir: dir.clone(),
                 tile_cache: app.path().app_cache_dir()?.join("tiles"),
             });
             watch::start(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title(&format!("RLM {} ({})", env!("CARGO_PKG_VERSION"), env!("ALN_COMMIT")));
+                fit(&w);
+            }
+            if set.background {
+                let _ = tray(app.handle());
             }
             // `--gateway <port>`: start with that USB node as the gateway
             let args: Vec<String> = std::env::args().collect();
             if let Some(port) = args.iter().position(|a| a == "--gateway").and_then(|i| args.get(i + 1)).cloned() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || match serial::open_usb(&port) {
-                    Ok(conn) => start_gateway(handle.clone(), &handle.state::<AppState>(), Box::new(conn)),
+                    Ok(conn) => start_gateway(handle.clone(), &handle.state::<AppState>(), Box::new(conn), false),
                     Err(e) => eprintln!("--gateway {port}: {e}"),
                 });
+            } else if set.reconnect {
+                *app.state::<AppState>().want.lock().unwrap() = set.gateway;
             }
+            keep_connected(app.handle().clone());
+            keep_watch(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -520,6 +921,15 @@ pub fn run() {
             node_approve,
             node_command,
             node_remove,
+            alerts_list,
+            settings_get,
+            settings_set,
+            update_check,
+            open_page,
+            node_history,
+            history_export,
+            node_flash,
+            node_setup,
             fw_version,
             fw_start,
             fw_stop,

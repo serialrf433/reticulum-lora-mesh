@@ -105,7 +105,7 @@ pub fn parse_query(line: &str) -> Option<Query> {
 }
 
 /// What the screen shows
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub target: String,
     /// The image as chosen: "Pro Micro nRF52840 (0.20.0)" or a file name
