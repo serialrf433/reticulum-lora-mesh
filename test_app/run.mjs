@@ -354,6 +354,18 @@ const tests = {
     const p = await calls('place_node'); assert.equal(p.length, 1); assert.equal(p[0].id, NEAR); assert.ok(!await seen('#placing')); assert.ok(await seen('#ctx'));
     await press('Remove from the map'); assert.equal((await calls('place_node'))[1].lat, null);
   },
+  async 'a mobile node is not asked for its place'() {
+    const near = { [GW]: { lat: 37.8, lon: -122.4, ts: 1 } }, tray = id => ev(`!!document.querySelector('#tray [data-place="${id}"]')`);
+    await fresh({ placed: near }); await press('Map'); assert.ok(await tray(NEAR)); await click(`#tray [data-mobile="${NEAR}"]`); assert.ok(!await tray(NEAR)); assert.ok(await tray(FAR));
+    await ev(`selected = '${NEAR}'; setKey = null; render()`); assert.match(await text('#dinfo'), /On the map mobile, now near/); assert.deepEqual(await calls('place_node'), []);
+    assert.equal(await ev(`JSON.parse(localStorage.getItem('mobile'))['${NEAR}']`), true, 'kept for the next start');
+    await click('#mapmobile'); assert.ok(await tray(NEAR)); assert.match(await text('#dinfo'), /estimated/);
+    // a carried board is mobile by itself, until it is placed
+    await emit(withNode(NEAR, { status: F.status({ id: NEAR, board: 'lilygo-tdeck-esp32s3' }) })); await ev(`delete mobileSet['${NEAR}']; render()`); assert.ok(!await tray(NEAR)); assert.match(await text('#dinfo'), /On the map mobile/);
+    await ev(`startPlacing('${NEAR}')`); await type('#placell', '37.81, -122.41'); await click('#placeset'); await sleep(60); assert.match(await text('#dinfo'), /placed by you/);
+    // marked mobile again, its old place counts neither for itself nor for estimating others
+    await click('#mapmobile'); assert.match(await text('#dinfo'), /On the map mobile/); assert.ok(!await ev(`Object.values(positions()).some(p => (p.from || []).some(f => f.id === '${NEAR}'))`)); assert.notEqual(await ev(`positions()['${NEAR}']?.kind`), 'placed');
+  },
   async 'a location is picked on the map and only then sent'() {
     await fresh({ placed: { [GW]: { lat: 37.8, lon: -122.4, ts: 1 } } }); await pickNode(NEAR); await click('#locpick'); assert.ok(await seen('#placing'));
     const [x, y] = await ev(`(r => [r.x + r.width / 2, r.y + r.height * 0.7])(document.querySelector('#map').getBoundingClientRect())`); await mouse(x, y); await sleep(60);

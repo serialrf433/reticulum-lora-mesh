@@ -122,16 +122,22 @@ const LINK = {
   oneway: { color: '--bad', short: 'one way', text: 'one way: one side does not hear the other', dash: [6, 5] },
 };
 
+// ---- mobile nodes: carried around, so never placed and no fixed point for estimating others ----
+const CARRIED = ['lilygo-tdeck-esp32s3', 'seeed-t1000e-nrf52840'];   // mobile unless said otherwise
+const mobileSet = JSON.parse(localStorage.getItem('mobile') || '{}');
+function isMobile(id) { const s = gw && gw.nodes[id] && gw.nodes[id].status; return mobileSet[id] ?? CARRIED.includes(s && s.board); }
+function setMobile(id, on) { mobileSet[id] = on; localStorage.setItem('mobile', JSON.stringify(mobileSet)); }
+
 // ---- where each node is ----
 function positions() {
   const pos = {};
   for (const v of Object.values(gw.nodes)) {
     const c = cellInfo(v.status && v.status.cell);
     if (c) pos[v.id] = { kind: 'reported', lat: c.center.lat, lon: c.center.lon, outline: c.outline, cell: v.status.cell };
-    else if (placed[v.id]) pos[v.id] = { kind: 'placed', lat: placed[v.id].lat, lon: placed[v.id].lon };
+    else if (placed[v.id] && !isMobile(v.id)) pos[v.id] = { kind: 'placed', lat: placed[v.id].lat, lon: placed[v.id].lon };
   }
   // estimates rest only on reported or placed neighbours, never on other estimates
-  const known = { ...pos };
+  const known = Object.fromEntries(Object.entries(pos).filter(([id]) => !isMobile(id)));
   for (const v of Object.values(gw.nodes)) {
     if (pos[v.id]) continue;
     const from = [];
@@ -157,18 +163,21 @@ function positions() {
 function mapLine(v) {
   const p = gw && positions()[v.id];
   if (placing === v.id) return '<span class="muted">click on the map where it is…</span>';
-  if (!p) return '<span class="muted">not on the map</span> · <button class="link" id="mapplace">place it</button>';
+  const toggle = '<button class="link" id="mapmobile">it is mobile</button>';
+  if (isMobile(v.id) && !(p && p.kind === 'reported')) return `mobile${p ? `, now near ${p.from.map((f) => esc(names[f.id] || shortId(f.id))).join(', ')}` : ''} · <button class="link" id="mapmobile">it stays in one place</button>`;
+  if (!p) return `<span class="muted">not on the map</span> · <button class="link" id="mapplace">place it</button> · ${toggle}`;
   if (p.kind === 'reported') return `its own cell ${esc(p.cell)} (about 1 km)`;
   if (p.kind === 'placed') {
     const c = cellOf(p), s = v.status || {};
     const sendIt = c && c !== s.cell && canCommand(v)
       ? `<div><button id="mapsend"${v.pending ? ' disabled' : ''} title="Signs and sends Location = ${esc(c)} to the node, which then broadcasts it to everyone in range">Send this place to the node as its location (cell ${esc(c)})</button></div>` : '';
-    return `placed by you · <button class="link" id="mapplace">move</button> · <button class="link" id="mapunplace">remove</button>${sendIt}`;
+    return `placed by you · <button class="link" id="mapplace">move</button> · <button class="link" id="mapunplace">remove</button> · ${toggle}${sendIt}`;
   }
-  return `<span style="color:var(--est)">estimated</span> from ${p.from.map((f) => esc(names[f.id] || shortId(f.id))).join(', ')} · <button class="link" id="mapplace">place it</button>`;
+  return `<span style="color:var(--est)">estimated</span> from ${p.from.map((f) => esc(names[f.id] || shortId(f.id))).join(', ')} · <button class="link" id="mapplace">place it</button> · ${toggle}`;
 }
 function bindMapLine(v) {
   const p = $('#mapplace'); if (p) p.onclick = () => startPlacing(v.id);
+  const mo = $('#mapmobile'); if (mo) mo.onclick = () => { setMobile(v.id, !isMobile(v.id)); render(); };
   const sn = $('#mapsend'); if (sn) sn.onclick = () => { const c = cellOf(placed[v.id]); if (c) send('loc', c); };
   const u = $('#mapunplace'); if (u) u.onclick = async () => { await invoke('place_node', { id: v.id, lat: null, lon: null }); await loadPlaced(); setKey = null; render(); };
 }
@@ -223,6 +232,7 @@ async function dropAt(id, lat, lon, at, centre) {
 async function place(lat, lon, centre) {
   const id = placing;
   try { await invoke('place_node', { id, lat, lon }); } catch (e) { alert(e); return; }
+  if (isMobile(id)) setMobile(id, false);   // placed by hand: it stays there
   await loadPlaced();
   if (centre) { const [x, y] = merc(lat, lon); mapView.cx = x; mapView.cy = y; if (mapView.scale < 256 * 2 ** 12) mapView.scale = 256 * 2 ** 13; saveView(); }
   selected = id; stopPlacing();
@@ -356,7 +366,7 @@ function drawMap() {
     }
     marker(p.kind, x, y, id === selected);
     const name = names[id] || shortId(id);
-    const t = p.kind === 'estimated' ? `${name} (estimated)` : name;
+    const t = p.kind === 'estimated' ? `${name} (${isMobile(id) ? 'mobile' : 'estimated'})` : name;
     ctx.lineWidth = 3; ctx.strokeStyle = cssv('--panel'); ctx.strokeText(t, x + 11, y);
     ctx.fillStyle = p.kind === 'estimated' ? cssv('--est') : cssv('--ink'); ctx.fillText(t, x + 11, y);
     hits.push({ node: id, p, x, y });
@@ -364,12 +374,14 @@ function drawMap() {
   drawDraft();
   drawScale(w, h, mpp);
   // the tray: nodes not on the map
-  const missing = Object.values(gw.nodes).filter((v) => !pos[v.id] || pos[v.id].kind === 'estimated');
+  const missing = Object.values(gw.nodes).filter((v) => !isMobile(v.id) && (!pos[v.id] || pos[v.id].kind === 'estimated'));
   $('#tray').innerHTML = missing.length ? `<div class="muted" style="margin-bottom:3px">Not placed${Object.keys(pos).length ? '' : ' — no node has a position yet'}</div>` +
     missing.map((v) => `<div class="r"><span>${label(v.id)}${pos[v.id] ? ' <span style="color:var(--est)">est.</span>' : ''}</span>
-      <button data-place="${esc(v.id)}"${placing === v.id ? ' class="primary"' : ''}>Place</button></div>`).join('') : '';
+      <span style="white-space:nowrap"><button data-place="${esc(v.id)}"${placing === v.id ? ' class="primary"' : ''}>Place</button>
+      <button data-mobile="${esc(v.id)}" title="It is carried around: do not ask for its place">Mobile</button></span></div>`).join('') : '';
   $('#tray').hidden = !!placing;
   $('#tray').querySelectorAll('button[data-place]').forEach((b) => b.onclick = () => startPlacing(b.dataset.place));
+  $('#tray').querySelectorAll('button[data-mobile]').forEach((b) => b.onclick = () => { setMobile(b.dataset.mobile, true); render(); });
   renderLegend(pos, ls);
   if (needFit && fitMap(pos)) drawMap();   // now the overlays have their size
 }
