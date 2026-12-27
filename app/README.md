@@ -28,6 +28,9 @@ macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the co
   continued), then the signed install; the node checks the whole image against the hash and
   runs it on trial. About 35 minutes, during which the gateway asks no status questions. A
   node read directly over USB or Bluetooth is shown in a pop-up.
+- **Mobile nodes** are carried around: the map does not ask for their place, shows roughly which node
+  they are near, and never estimates others from them, and being silent raises no alert. The T-Deck and T1000-E are mobile unless you
+  say otherwise; any node can be marked in its details or in the map's "Not placed" list.
 - **Remove a node** that is gone from the list (its details, at the bottom). Only in this app; its
   history is kept, and "show again" below the list brings it back.
 - **Reconnects** to the last gateway at the start and when the cable or Bluetooth drops
@@ -36,7 +39,7 @@ macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the co
   lost gateway. Each is told once, and once when it is over, in the app and as a notification.
 - **Graphs** of a node's battery and noise over a day, a week or a month, and the whole history as
   a table (CSV) for a spreadsheet.
-- **New node over USB:** installs the firmware (`flash.rs`; nRF52 through the board's bootloader,
+- **New node, or an update, over USB** (under "Nearby nodes" and on the Firmware update tab): installs the firmware (`flash.rs`; nRF52 through the board's bootloader,
   ESP32 through its boot ROM), then sets name, role and trusted key (`setup.rs`).
 - **Newer version:** asks GitHub once a day and shows a link; it installs nothing by itself.
 - Can keep running next to the clock when its window is closed (Settings, off at first).
@@ -59,7 +62,7 @@ paused while the app reads it.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| USB | read and gateway tested; installing firmware and set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
+| USB | read and gateway tested; installing firmware on an ESP32-S3 tested on a Heltec V4 (from Linux), nRF52 and set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
 | Bluetooth | pairing and read tested with the test tool; gateway not yet (see below) | not tested; the system asks for the PIN | not built: needs a BlueZ agent for the PIN |
 
 The window has not run on Windows: Smart App Control blocks unsigned programs, and after the
@@ -100,6 +103,7 @@ Test tools that use the app's own code, without the window:
 ```
 cargo run --example read [port]               # read the nodes on USB
 cargo run --example cmd <port> <command>...   # run console commands
+cargo run --example flash <port> <board> <folder>  # firmware on an ESP32 board, from the web flasher's files
 cargo run --example ble scan                  # Bluetooth: look for nodes
 cargo run --example ble read <address> [pin]  # Bluetooth: pair if a PIN is given, then read
 cargo run --example gw usb <port> [minutes]   # the gateway, printing what it learns

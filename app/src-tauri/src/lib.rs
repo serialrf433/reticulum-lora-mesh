@@ -267,7 +267,8 @@ fn keep_watch(app: tauri::AppHandle) {
                 }
                 e.1
             };
-            let news = w.check(&s, &cfg, wanted, &usual_of, now);
+            let mobile = alerts::mobile(&s, &db::mobile(&st.db.lock().unwrap()).unwrap_or_default());
+            let news = w.check(&s, &cfg, &mobile, wanted, &usual_of, now);
             let mut changed = !news.is_empty();
             {
                 let db = st.db.lock().unwrap();
@@ -277,7 +278,7 @@ fn keep_watch(app: tauri::AppHandle) {
                 let still = |id: &str, kind: &str| {
                     !s.removed.contains_key(id)
                         && match kind {
-                            alerts::SILENT => cfg.alert_silent,
+                            alerts::SILENT => cfg.alert_silent && !mobile.contains(id),
                             alerts::BATT => cfg.alert_batt,
                             alerts::NOISE => cfg.alert_noise,
                             _ => wanted,
@@ -799,6 +800,19 @@ fn place_node(state: State<'_, AppState>, id: String, lat: Option<f64>, lon: Opt
     db::place(&state.db.lock().unwrap(), &id, pos, gateway::now())
 }
 
+/// Nodes the operator called mobile or fixed
+#[tauri::command]
+fn mobile_list(state: State<'_, AppState>) -> Result<std::collections::BTreeMap<String, bool>, String> {
+    db::mobile(&state.db.lock().unwrap())
+}
+
+/// A mobile node is carried around: no place on the map, and no alert when it is silent
+#[tauri::command]
+fn node_mobile(state: State<'_, AppState>, id: String, mobile: bool) -> Result<(), String> {
+    sign::parse_id(&id)?;
+    db::set_mobile(&state.db.lock().unwrap(), &id, mobile)
+}
+
 /// Street map tiles: only cached ones when `offline`
 #[tauri::command]
 fn tiles_offline(offline: bool) {
@@ -936,6 +950,8 @@ pub fn run() {
             fw_install,
             placed_list,
             place_node,
+            mobile_list,
+            node_mobile,
             tiles_offline,
             tiles_stats,
             app_info,

@@ -122,6 +122,7 @@ jobs:
           path: |
             app/src-tauri/target/debug/examples/read.exe
             app/src-tauri/target/debug/examples/cmd.exe
+            app/src-tauri/target/debug/examples/flash.exe
             app/src-tauri/target/debug/examples/ble.exe
             app/src-tauri/target/debug/examples/gw.exe
           if-no-files-found: error
