@@ -62,7 +62,7 @@ paused while the app reads it.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| USB | read and gateway tested; installing firmware and set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
+| USB | read and gateway tested; installing firmware on an ESP32-S3 tested on a Heltec V4 (from Linux), nRF52 and set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
 | Bluetooth | pairing and read tested with the test tool; gateway not yet (see below) | not tested; the system asks for the PIN | not built: needs a BlueZ agent for the PIN |
 
 The window has not run on Windows: Smart App Control blocks unsigned programs, and after the
@@ -103,6 +103,7 @@ Test tools that use the app's own code, without the window:
 ```
 cargo run --example read [port]               # read the nodes on USB
 cargo run --example cmd <port> <command>...   # run console commands
+cargo run --example flash <port> <board> <folder>  # firmware on an ESP32 board, from the web flasher's files
 cargo run --example ble scan                  # Bluetooth: look for nodes
 cargo run --example ble read <address> [pin]  # Bluetooth: pair if a PIN is given, then read
 cargo run --example gw usb <port> [minutes]   # the gateway, printing what it learns

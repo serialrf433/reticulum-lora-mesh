@@ -295,11 +295,12 @@ pub fn esp_plan(files: Vec<(String, u32, Vec<u8>)>, erase: bool) -> Result<Vec<(
     Ok(out)
 }
 
+/// Progress over all files, which the library writes in one go
 struct Progress<'a> {
     told: &'a mut dyn FnMut(&str, u32),
-    before: usize,
-    all: usize,
-    size: usize,
+    sizes: Vec<usize>,
+    /// Files written and checked
+    done: usize,
     blocks: usize,
 }
 
@@ -308,13 +309,28 @@ impl espflash::target::ProgressCallbacks for Progress<'_> {
         self.blocks = total.max(1);
     }
     fn update(&mut self, current: usize) {
-        let part = self.size * current.min(self.blocks) / self.blocks;
-        (self.told)("Writing the firmware", ((self.before + part) * 100 / self.all.max(1)) as u32);
+        let before: usize = self.sizes.iter().take(self.done).sum();
+        let part = self.sizes.get(self.done).map_or(0, |n| n * current.min(self.blocks) / self.blocks);
+        (self.told)("Writing the firmware", ((before + part) * 100 / self.sizes.iter().sum::<usize>().max(1)) as u32);
     }
     fn verifying(&mut self) {}
     fn finish(&mut self, _skipped: bool) {
-        self.before += self.size;
+        self.done += 1;
     }
+}
+
+/// An error with what caused it: the library's own text alone is only "The bootloader returned an error"
+fn why(e: &dyn std::error::Error) -> String {
+    let mut s = e.to_string();
+    let mut from = e.source();
+    while let Some(f) = from {
+        let t = f.to_string();
+        if !s.contains(&t) {
+            s = format!("{s}: {t}");
+        }
+        from = f.source();
+    }
+    s
 }
 
 pub fn esp32(port: &PortInfo, chip: &str, plan: &[(u32, Vec<u8>)], told: &mut dyn FnMut(&str, u32)) -> Result<(), String> {
@@ -340,7 +356,7 @@ pub fn esp32(port: &PortInfo, chip: &str, plan: &[(u32, Vec<u8>)], told: &mut dy
         let mut f = match Flasher::connect(con, stub, true, false, None, stub.then_some(460_800)) {
             Ok(f) => f,
             Err(e) => {
-                last = e.to_string();
+                last = why(&e);
                 continue;
             }
         };
@@ -349,23 +365,17 @@ pub fn esp32(port: &PortInfo, chip: &str, plan: &[(u32, Vec<u8>)], told: &mut dy
             let _ = f.connection().reset();
             return Err(format!("This board has an {is} chip; the chosen firmware is for {chip}. Nothing was written."));
         }
-        let all = plan.iter().map(|(_, d)| d.len()).sum();
-        let mut before = 0;
-        let mut wrong = None;
-        for (at, data) in plan {
-            let mut p = Progress { told: &mut *told, before, all, size: data.len(), blocks: 1 };
-            if let Err(e) = f.write_bin_to_flash(*at, data, &mut p) {
-                wrong = Some(e.to_string());
-                break;
-            }
-            before += data.len();
-        }
-        match wrong {
-            None => {
+        // All in one go: the end of a write tells the bootloader to leave, so a second one after it fails
+        let files: Vec<_> = plan.iter().map(|(at, d)| espflash::image_format::Segment::new(*at, d)).collect();
+        let mut p = Progress { told: &mut *told, sizes: plan.iter().map(|(_, d)| d.len()).collect(), done: 0, blocks: 1 };
+        match f.write_bins_to_flash(&files, &mut p) {
+            Ok(()) => return Ok(()), // restarted too
+            // everything is written and checked: only the restart went wrong
+            Err(e) if p.done == plan.len() => {
                 let c = f.chip();
-                return f.connection().reset_after(stub, c).map_err(|e| format!("The firmware is written, but the board did not restart ({e}). Press its reset button."));
+                return f.connection().reset_after(stub, c).map_err(|_| format!("The firmware is written, but the board did not restart ({}). Press its reset button.", why(&e)));
             }
-            Some(e) => last = e,
+            Err(e) => last = why(&e),
         }
     }
     Err(format!("The board does not take the firmware ({last}). Hold its BOOT button while plugging it in, then try again."))
@@ -564,6 +574,40 @@ mod tests {
         let p = esp_plan(files(), true).unwrap();
         assert_eq!(at(&p), [0, 0x8000, 0x9000, 0xE000, 0x10000, 0x40000]);
         assert!(p[2].1.len() == 0x5000 && p[2].1.iter().all(|b| *b == 0xFF));
+    }
+
+    /// On a Heltec V4 (2026-12-27) each file was written by itself, and the second always failed
+    #[test]
+    fn progress_runs_once_over_all_files() {
+        use espflash::target::ProgressCallbacks;
+        let mut seen = Vec::new();
+        let mut told = |_: &str, pct: u32| seen.push(pct);
+        let mut p = Progress { told: &mut told, sizes: vec![100, 300], done: 0, blocks: 1 };
+        for _ in 0..2 {
+            p.init(0, 2);
+            p.update(1);
+            p.update(2);
+            p.finish(false);
+        }
+        assert_eq!(p.done, 2);
+        assert_eq!(seen, [12, 25, 62, 100]);
+    }
+
+    #[test]
+    fn an_error_says_what_caused_it() {
+        #[derive(Debug)]
+        struct E(&'static str, Option<Box<E>>);
+        impl std::fmt::Display for E {
+            fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for E {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.1.as_deref().map(|e| e as _)
+            }
+        }
+        assert_eq!(why(&E("The bootloader returned an error", Some(Box::new(E("Not in flash mode", None))))), "The bootloader returned an error: Not in flash mode");
     }
 
     #[test]
