@@ -5,29 +5,32 @@
 [![status: alpha](https://img.shields.io/badge/status-alpha-blue)](#project-status)
 [![license: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
+**A standalone LoRa mesh network for [Reticulum](https://reticulum.network), made for apps
+that connect to an RNode.**
+
+> [!IMPORTANT]
+> **RLM is not compatible with RNode radios over the air.** Every radio in the network runs
+> this firmware. An RLM node and a stock RNode (Reticulum's own LoRa interface) cannot talk
+> to each other by radio, even on the same frequency.
+>
+> What is the same is the **host side**: plugged into a computer or paired with a phone, an
+> RLM node looks like an ordinary RNode.
+
+Plug a node into a computer or pair it with a phone, and Reticulum, Sideband or the
+[Reticulum web client](https://thatsfguy.github.io/reticulum-webclient/) use it as an
+ordinary RNode, with no change on the host. Behind that node, the mesh routes each packet
+hop by hop to the node that serves its destination, with acknowledgements and retries on
+every hop. The mesh carries the packets as opaque bytes and never sees inside them.
+
 - **[Flash and set up a node](https://thatsfguy.github.io/reticulum-lora-mesh/)**: the RLM web page, nothing to install
 - **[Send messages](https://thatsfguy.github.io/reticulum-webclient/)**: the Reticulum web client, in the browser
 - **[Downloads](https://github.com/thatSFguy/reticulum-lora-mesh/releases)**: firmware files and the desktop app
 
 Both pages reach a node over Bluetooth or USB. Use Chrome or Edge on a computer; Chrome on Android works over Bluetooth.
 
-> **Alpha, and ready to try.** It runs on real hardware, and the numbers below
-> were measured on it. Alpha means the radio format can still change between versions, so
-> update all your nodes together.
->
-> **If you flash a board, please [say how it went](https://github.com/thatSFguy/reticulum-lora-mesh/issues/new/choose).**
-> Working, partly working or not at all: each report helps the next person with that board.
-
-**The goal of this project is Reticulum over LoRa.** That is what it is built, tested and
-supported for.
-
-It is a **standalone LoRa mesh network for [Reticulum](https://reticulum.network)**, made for
-apps that connect to an RNode. **It is not compatible with RNode radios over the air:** every
-radio in the network runs this firmware. Plug a node into a computer or pair it with a phone, and Reticulum, Sideband
-or the [Reticulum web client](https://thatsfguy.github.io/reticulum-webclient/) use it as an ordinary RNode, with no change on the host.
-Behind that node, the mesh routes each packet hop by hop to the node that serves its
-destination, with acknowledgements and retries on every hop. The mesh carries the
-packets as opaque bytes and never sees inside them.
+**Status: alpha.** It runs on real hardware; the radio format can still change between
+versions ([more](#project-status)). Flashed a board? Please
+[say how it went](https://github.com/thatSFguy/reticulum-lora-mesh/issues/new/choose).
 
 What it adds to an RNode: the radios form a mesh by themselves. Repeaters need no
 computer, every hop acknowledges and retries, and nodes are managed and updated over
