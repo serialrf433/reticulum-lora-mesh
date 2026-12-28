@@ -28,6 +28,8 @@ pub struct Settings {
     pub background: bool,
     /// Ask GitHub once a day whether there is a newer version
     pub update_check: bool,
+    /// "system" (as the computer is set), "light" or "dark"
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -44,6 +46,7 @@ impl Default for Settings {
             noise_db: 10,
             background: false,
             update_check: true,
+            theme: "system".into(),
         }
     }
 }
@@ -72,6 +75,9 @@ impl Settings {
         }
         if !(5..=40).contains(&self.noise_db) {
             return Err("Noise above the usual: 5 to 40 dB".into());
+        }
+        if !["system", "light", "dark"].contains(&self.theme.as_str()) {
+            return Err("Appearance: system, light or dark".into());
         }
         Ok(())
     }
@@ -102,6 +108,8 @@ mod tests {
         assert!(d.check().is_ok());
         assert!(Settings { silent_min: 5, ..d.clone() }.check().is_err());
         assert!(Settings { batt_pct: 95, ..d.clone() }.check().is_err());
-        assert!(Settings { noise_db: 1, ..d }.check().is_err());
+        assert!(Settings { noise_db: 1, ..d.clone() }.check().is_err());
+        assert!(Settings { theme: "dark".into(), ..d.clone() }.check().is_ok());
+        assert!(Settings { theme: "pink".into(), ..d }.check().is_err());
     }
 }

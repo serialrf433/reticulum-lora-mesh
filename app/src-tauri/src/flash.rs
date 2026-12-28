@@ -102,12 +102,16 @@ pub trait Wire {
     fn pause(&mut self, d: Duration);
 }
 
-/// Send the application. Every packet must be answered; one lost on the way is sent again.
-pub fn send_dfu(w: &mut dyn Wire, d: &Dfu, told: &mut dyn FnMut(u32)) -> Result<(), String> {
-    let mut seq = 0u8;
-    let mut put = |w: &mut dyn Wire, kind: u32, payload: &[u8]| -> Result<(), String> {
-        seq = (seq + 1) % 8;
-        let p = packet(seq, kind, payload);
+/// Packets to the bootloader, numbered in turn. Every one must be answered; one lost on the way is
+/// sent again.
+struct Sender {
+    seq: u8,
+}
+
+impl Sender {
+    fn put(&mut self, w: &mut dyn Wire, kind: u32, payload: &[u8]) -> Result<(), String> {
+        self.seq = (self.seq + 1) % 8;
+        let p = packet(self.seq, kind, payload);
         for _ in 0..3 {
             w.send(&p)?;
             if w.answered(Duration::from_millis(2500))? {
@@ -119,28 +123,62 @@ pub fn send_dfu(w: &mut dyn Wire, d: &Dfu, told: &mut dyn FnMut(u32)) -> Result<
         } else {
             "The board stopped answering. Its bootloader is not touched by this: press the reset button twice quickly, then try again.".to_string()
         })
-    };
-    let size = d.app.len() as u32;
-    let mut start = Vec::new();
-    for v in [4u32, 0, 0, size] {
-        start.extend(v.to_le_bytes()); // an application, no SoftDevice, no bootloader
     }
-    put(w, START, &start)?;
-    // it erases before it can take more: 90 ms a page
-    w.pause(Duration::from_millis(((size as u64 / 4096 + 1) * 90).max(500)));
-    let mut init = d.init.clone();
-    init.extend([0, 0]);
-    put(w, INIT, &init)?;
-    for (n, c) in d.app.chunks(CHUNK).enumerate() {
-        put(w, DATA, c)?;
-        if n % 8 == 0 {
-            w.pause(Duration::from_millis(5));
-            told((n * CHUNK * 100 / d.app.len()) as u32);
+
+    /// The first packet: only a bootloader answers it, and nothing is erased before it does
+    fn start(w: &mut dyn Wire, d: &Dfu) -> Result<Sender, String> {
+        let mut s = Sender { seq: 0 };
+        let mut start = Vec::new();
+        for v in [4u32, 0, 0, d.app.len() as u32] {
+            start.extend(v.to_le_bytes()); // an application, no SoftDevice, no bootloader
+        }
+        s.put(w, START, &start)?;
+        Ok(s)
+    }
+
+    fn rest(mut self, w: &mut dyn Wire, d: &Dfu, told: &mut dyn FnMut(u32)) -> Result<(), String> {
+        // it erases before it can take more: 90 ms a page
+        w.pause(Duration::from_millis(((d.app.len() as u64 / 4096 + 1) * 90).max(500)));
+        let mut init = d.init.clone();
+        init.extend([0, 0]);
+        self.put(w, INIT, &init)?;
+        for (n, c) in d.app.chunks(CHUNK).enumerate() {
+            self.put(w, DATA, c)?;
+            if n % 8 == 0 {
+                w.pause(Duration::from_millis(5));
+                told((n * CHUNK * 100 / d.app.len()) as u32);
+            }
+        }
+        self.put(w, STOP, &[])?;
+        told(100);
+        Ok(())
+    }
+}
+
+/// Send the application over a line that is open already
+pub fn send_dfu(w: &mut dyn Wire, d: &Dfu, told: &mut dyn FnMut(u32)) -> Result<(), String> {
+    Sender::start(w, d)?.rest(w, d, told)
+}
+
+/// Reach the bootloader, in up to `tries` goes: `open(n)` gives the line for go `n`, and the first
+/// packet shows whether a bootloader is on it. A board that has just restarted into its bootloader
+/// is often not there yet, or not listening yet, the first time: found on Windows, where pressing
+/// Install a second time worked. Each go opens the line afresh, as that second press did.
+fn reach<W: Wire>(tries: usize, d: &Dfu, mut open: impl FnMut(usize) -> Result<W, String>, pause: &mut dyn FnMut(Duration)) -> Result<(W, Sender), String> {
+    let mut why = String::new();
+    for n in 0..tries {
+        if n > 0 {
+            pause(Duration::from_secs(1));
+        }
+        match open(n) {
+            Ok(mut w) => match Sender::start(&mut w, d) {
+                Ok(s) => return Ok((w, s)),
+                Err(e) => why = e,
+            },
+            Err(e) => why = e,
         }
     }
-    put(w, STOP, &[])?;
-    told(100);
-    Ok(())
+    Err(why)
 }
 
 struct Port(Box<dyn serialport::SerialPort>);
@@ -188,6 +226,43 @@ pub fn boot_port<'a>(asked: &PortInfo, before: &[PortInfo], now: &'a [PortInfo],
     })
 }
 
+/// Wait for the bootloader's port. `gone` is kept between calls: whether the old port was seen to leave.
+fn locate(port: &PortInfo, before: &[PortInfo], gone: &mut bool, wait: Duration) -> Result<PortInfo, String> {
+    let end = Instant::now() + wait;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = crate::serial::list_ports().unwrap_or_default();
+        *gone |= !now.iter().any(|p| p.name == port.name);
+        if let Some(p) = boot_port(port, before, &now, *gone) {
+            std::thread::sleep(Duration::from_millis(800)); // the system is still setting the port up
+            return Ok(p.clone());
+        }
+        if Instant::now() > end {
+            if !*gone {
+                // it did not restart: it is in its bootloader already, or cannot go there by itself.
+                // The first packet tells: only a bootloader answers it.
+                return Ok(port.clone());
+            }
+            return Err("The board restarted, but its bootloader did not show up. Press its reset button twice quickly and try again.".into());
+        }
+    }
+}
+
+fn open_boot(at: &PortInfo) -> Result<Port, String> {
+    let mut why = String::new();
+    for _ in 0..5 {
+        match serialport::new(&at.name, 115_200).timeout(Duration::from_millis(50)).dtr_on_open(true).open() {
+            Ok(x) => {
+                std::thread::sleep(Duration::from_millis(100));
+                return Ok(Port(x));
+            }
+            Err(e) => why = format!("Couldn't open {}: {e}", at.name),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(why)
+}
+
 pub fn nrf52(port: &PortInfo, d: &Dfu, told: &mut dyn FnMut(&str, u32)) -> Result<(), String> {
     told("Restarting the board into its bootloader", 0);
     let before = crate::serial::list_ports()?;
@@ -200,38 +275,20 @@ pub fn nrf52(port: &PortInfo, d: &Dfu, told: &mut dyn FnMut(&str, u32)) -> Resul
     std::thread::sleep(Duration::from_millis(120));
     let _ = p.write_data_terminal_ready(false);
     drop(p);
-    let end = Instant::now() + Duration::from_secs(8);
     let mut gone = false;
-    let at = loop {
-        std::thread::sleep(Duration::from_millis(200));
-        let now = crate::serial::list_ports().unwrap_or_default();
-        gone |= !now.iter().any(|p| p.name == port.name);
-        if let Some(p) = boot_port(port, &before, &now, gone) {
-            std::thread::sleep(Duration::from_millis(800)); // the system is still setting the port up
-            break p.clone();
-        }
-        if Instant::now() > end {
-            if !gone {
-                // it did not restart: it is in its bootloader already, or cannot go there by itself.
-                // The first packet tells: only a bootloader answers it.
-                break port.clone();
+    let (mut w, s) = reach(
+        4,
+        d,
+        |n| {
+            if n > 0 {
+                told("Waiting for the board's bootloader", 0);
             }
-            return Err("The board restarted, but its bootloader did not show up. Press its reset button twice quickly and try again.".into());
-        }
-    };
-    let mut p = None;
-    for i in 0..5 {
-        match serialport::new(&at.name, 115_200).timeout(Duration::from_millis(50)).dtr_on_open(true).open() {
-            Ok(x) => {
-                p = Some(x);
-                break;
-            }
-            Err(e) if i == 4 => return Err(format!("Couldn't open {}: {e}", at.name)),
-            Err(_) => std::thread::sleep(Duration::from_millis(500)),
-        }
-    }
-    std::thread::sleep(Duration::from_millis(100));
-    send_dfu(&mut Port(p.ok_or("No port")?), d, &mut |pct| told("Writing the firmware", pct))
+            // a board that restarts is gone within a second; one that stays is in its bootloader already
+            open_boot(&locate(port, &before, &mut gone, Duration::from_secs(if n == 0 { 5 } else { 4 }))?)
+        },
+        &mut |t| std::thread::sleep(t),
+    )?;
+    s.rest(&mut w, d, &mut |pct| told("Writing the firmware", pct))
 }
 
 // ---- ESP32 ----
@@ -486,6 +543,30 @@ mod tests {
         let mut b = Boot { deaf_at: (10..99).collect(), ..Default::default() };
         assert!(send_dfu(&mut b, &image(), &mut |_| {}).unwrap_err().contains("stopped answering"));
         assert!(!b.kinds.contains(&STOP), "a part of an image is never started");
+    }
+
+    #[test]
+    fn a_bootloader_that_is_late_is_reached_on_a_later_go() {
+        // go 1: the port is not there; go 2: it opens but nothing listens yet; go 3: the bootloader
+        let mut asked = vec![];
+        let (mut w, s) = reach(4, &image(), |n| {
+            asked.push(n);
+            match n {
+                0 => Err("Couldn't open COM5".to_string()),
+                1 => Ok(Boot { silent: true, ..Default::default() }),
+                _ => Ok(Boot::default()),
+            }
+        }, &mut |_| {})
+        .unwrap();
+        assert_eq!(asked, vec![0, 1, 2]);
+        s.rest(&mut w, &image(), &mut |_| {}).unwrap();
+        assert!(w.app == image().app);
+        assert_eq!(w.kinds, vec![START, INIT, DATA, STOP]);
+        // never there: the last reason is told, after every go
+        let mut goes = 0;
+        let e = reach(4, &image(), |_| { goes += 1; Ok(Boot { silent: true, ..Default::default() }) }, &mut |_| {}).err().unwrap();
+        assert!(e.contains("reset button twice"));
+        assert_eq!(goes, 4);
     }
 
     #[test]

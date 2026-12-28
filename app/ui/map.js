@@ -259,7 +259,7 @@ function drawTiles(w, h) {
     }
   }
   // one light wash so the links and markers stand out from the streets
-  ctx.fillStyle = matchMedia('(prefers-color-scheme: dark)').matches ? 'rgba(17,22,27,.55)' : 'rgba(255,255,255,.45)';
+  ctx.fillStyle = (document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches) ? 'rgba(17,22,27,.55)' : 'rgba(255,255,255,.45)';
   ctx.fillRect(0, 0, w, h);
 }
 

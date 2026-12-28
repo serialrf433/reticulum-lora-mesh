@@ -19,7 +19,9 @@ function renderAlerts() {
     <div class="sub">${esc(new Date(a.ts * 1000).toLocaleString())}${a.over_ts != null ? ` · over ${esc(new Date(a.over_ts * 1000).toLocaleString())}` : ''}</div></li>`;
   $('#alertlist').innerHTML = alerts.length ? `<ul class="alerts">${alerts.map(row).join('')}</ul>`
     : '<p class="muted">None so far. You are told when a node goes silent, a battery runs low, the noise at a node jumps, or the gateway stays away. Settings has the limits.</p>';
+  renderAlerts2();
 }
+function renderAlerts2() { $('#alertclear').hidden = $('#alertnote').hidden = !alerts.length; }
 function setAlerts(list) {
   alerts = list;
   if ($('#alertdlg').open) { markSeen(); renderAlerts(); }
@@ -28,9 +30,20 @@ function setAlerts(list) {
 function markSeen() { if (alerts.length) localStorage.setItem('alertseen', Math.max(...alerts.map((a) => a.ts))); }
 $('#alertbtn').onclick = () => { markSeen(); renderAlertButton(); renderAlerts(); $('#alertdlg').showModal(); };
 $('#alertclose').onclick = () => $('#alertdlg').close();
+$('#alertclear').onclick = async () => {
+  try { alerts = await invoke('alerts_clear'); } catch (e) { $('#alertnote').hidden = false; say($('#alertnote'), String(e), 'note err'); return; }
+  renderAlerts(); renderAlertButton();
+};
 
 // ---- settings of the app ----
 let conf = null;
+// Light or dark: on <html> for the style sheet, in localStorage for the next start (before the settings are read)
+function applyTheme(t) {
+  if (t === 'light' || t === 'dark') { document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); }
+  else { delete document.documentElement.dataset.theme; localStorage.removeItem('theme'); }
+  if (typeof drawMap === 'function' && typeof netMode !== 'undefined' && netMode === 'map') drawMap();
+  drawGraphs();
+}
 const CONF_BOX = { reconnect: '#c-reconnect', background: '#c-background', notify: '#c-notify', alert_silent: '#c-silent', alert_batt: '#c-batt', alert_noise: '#c-noise', update_check: '#c-update' };
 const CONF_NUM = { silent_min: '#c-silent-min', batt_pct: '#c-batt-pct', noise_db: '#c-noise-db' };
 $('#setbtn').onclick = async () => {
@@ -38,6 +51,7 @@ $('#setbtn').onclick = async () => {
   conf = await invoke('settings_get');
   for (const [k, s] of Object.entries(CONF_BOX)) $(s).checked = conf[k];
   for (const [k, s] of Object.entries(CONF_NUM)) $(s).value = conf[k];
+  $('#c-theme').value = conf.theme;
   $('#confdlg').showModal();
 };
 $('#confno').onclick = () => $('#confdlg').close();
@@ -45,7 +59,8 @@ $('#confsave').onclick = async () => {
   const v = { ...conf };
   for (const [k, s] of Object.entries(CONF_BOX)) v[k] = $(s).checked;
   for (const [k, s] of Object.entries(CONF_NUM)) v[k] = Math.max(0, Math.round(+$(s).value) || 0);
-  try { await invoke('settings_set', { value: v }); conf = v; $('#confdlg').close(); }
+  v.theme = $('#c-theme').value;
+  try { await invoke('settings_set', { value: v }); conf = v; applyTheme(v.theme); $('#confdlg').close(); }
   catch (e) { say($('#confmsg'), String(e), 'err'); }
 };
 $('#export').onclick = async () => {
@@ -170,11 +185,12 @@ setInterval(() => { if ($('#graphs') && nowS() - graphAt >= 60) loadGraphs(); },
 
 // ---- set up a node read over USB ----
 function setupHtml(n) {
-  const key = gw && gw.key_pub, sel = (r) => n.role === r ? ' selected' : '';
+  const key = gw && gw.key_pub, sel = (r) => n.role === r ? ' selected' : '', own = OWN_APP.includes(n.board);
   return `<div id="setup"><h2>Set up this node</h2>
     <div class="set"><span class="lab">Name</span><span class="ins"><input type="text" id="su-name" maxlength="20" value="${esc(n.name || '')}"></span><span></span>
-      <span class="lab">Role</span><span class="ins"><select id="su-role"><option value="">leave as it is</option>
-        <option value="companion"${sel('companion')}>Companion: a phone or computer connects to it</option><option value="repeater"${sel('repeater')}>Repeater: passes messages on, saves power</option></select></span><span></span>
+      ${own ? '<span class="lab">Role</span><span class="ins" id="su-norole">none to set: this board has its own messenger</span><span></span>'
+      : `<span class="lab">Role</span><span class="ins"><select id="su-role"><option value="">leave as it is</option>
+        <option value="companion"${sel('companion')}>Companion: a phone or computer connects to it</option><option value="repeater"${sel('repeater')}>Repeater: passes messages on, saves power</option></select></span><span></span>`}
       <span class="lab">Control by radio</span><span class="ins"><label><input type="checkbox" id="su-trust"${key ? ' checked' : ' disabled'}> trust this app's controller key</label></span><span></span>
       <span class="hint">${key ? 'Replaces a key the node trusts now. You can then change its settings from here, also from afar.' : 'Load the controller key first (top right) to use this.'}</span></div>
     <p><button id="su-go" class="primary">Save and restart the node</button> <span id="su-msg" role="status"></span></p></div>`;
@@ -182,7 +198,7 @@ function setupHtml(n) {
 function bindSetup(port) {
   const go = $('#su-go'); if (!go) return;
   go.onclick = async () => {
-    const m = $('#su-msg'), plan = { name: $('#su-name').value.trim(), role: $('#su-role').value, trust: $('#su-trust').checked };
+    const m = $('#su-msg'), plan = { name: $('#su-name').value.trim(), role: $('#su-role') ? $('#su-role').value : '', trust: $('#su-trust').checked };
     if (!plan.name && !plan.role && !plan.trust) { say(m, 'Nothing to set: give a name, a role or the key.', 'err'); return; }
     setBusy(true); go.disabled = true; say(m, 'Starting…');
     try {
@@ -233,5 +249,6 @@ if (invoke) addEventListener('DOMContentLoaded', async () => {
   T.event.listen('setup', (ev) => { const m = $('#su-msg'); if (m && busy) say(m, `${ev.payload}…`); });
   invoke('alerts_list').then(setAlerts, () => {});
   conf = await invoke('settings_get');
+  applyTheme(conf.theme);
   if (conf.update_check && nowS() - +(localStorage.getItem('updasked') || 0) > 86400) lookForUpdate().catch(() => {});   // offline: another day
 });

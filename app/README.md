@@ -37,12 +37,16 @@ macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the co
   (`link.rs`). A USB board is found again by its serial number, on whatever port. "Stop gateway" ends it.
 - **Alerts** (`alerts.rs`): a node gone silent, a low battery, noise well above a node's usual, a
   lost gateway. Each is told once, and once when it is over, in the app and as a notification.
+  "Clear the list" empties what is shown; a trouble that still lasts is not told a second time.
 - **Graphs** of a node's battery and noise over a day, a week or a month, and the whole history as
   a table (CSV) for a spreadsheet.
 - **New node, or an update, over USB** (under "Nearby nodes" and on the Firmware update tab): installs the firmware (`flash.rs`; nRF52 through the board's bootloader,
-  ESP32 through its boot ROM), then sets name, role and trusted key (`setup.rs`).
+  ESP32 through its boot ROM), then sets name, role and trusted key (`setup.rs`). An nRF52 board that is
+  slow to come back in its bootloader is tried up to four times before the app gives up.
 - **Newer version:** asks GitHub once a day and shows a link; it installs nothing by itself.
 - Can keep running next to the clock when its window is closed (Settings, off at first).
+- **Light or dark** as the computer is set, or as chosen in Settings.
+- Text can be marked and copied: the lists are not drawn again while something in them is marked.
 - `--gateway <port>` on the command line starts with that USB node as the gateway.
 
 The app works with the firmware as it is and does not change it.
