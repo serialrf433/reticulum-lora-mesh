@@ -101,6 +101,37 @@ static void run(const char* what) {
     CHECK(wrong == 0);
 }
 
+#ifdef AGN_SD_CS
+// A memory card on the radio's wires is told to go idle with its select line low (which makes
+// it keep quiet from then on), with the radio's own select line high so the radio takes none
+// of it. Once at start-up, and again later for a card that is put in afterwards.
+static size_t go_idle_at(size_t from) {
+    static const uint8_t cmd[] = { 0x40, 0x00, 0x00, 0x00, 0x00, 0x95 };
+    for (size_t i = from; i + 6 <= SPI.sent.size(); i++) {
+        bool hit = true;
+        for (size_t k = 0; k < 6; k++) if (SPI.sent[i + k].b != cmd[k] || SPI.sent[i + k].a != LOW) hit = false;
+        if (hit) return i;
+    }
+    return SIZE_MAX;
+}
+static void test_memory_card() {
+    pins = Pins{}; SPI = SPIClass{}; SPI.watch_a = AGN_SD_CS; SPI.watch_c = LORA_SPI_NSS; now_ms = 1000;
+    RadioHal r; r.begin(nullptr, radio_default_config());
+    const size_t at = go_idle_at(0);
+    CHECK(at != SIZE_MAX);
+    if (at == SIZE_MAX) return;
+    CHECK(at >= 10);                                           // 80 clocks first ...
+    for (size_t i = 0; i < at; i++) CHECK(SPI.sent[i].b == 0xFF && SPI.sent[i].a == HIGH);   // ... with the card not selected
+    for (const auto& x : SPI.sent) { CHECK(x.c == HIGH); CHECK(x.hz <= 400000); }           // never with the radio selected, and slowly
+    CHECK(pins.level[AGN_SD_CS] == HIGH && SPI.open == 0);     // and the card is let go again
+    const size_t n = SPI.sent.size();
+    r.poll(); CHECK(SPI.sent.size() == n);                     // not on every pass
+    now_ms += 31000; r.poll();
+    CHECK(go_idle_at(n) != SIZE_MAX);                          // a card put in later is caught within half a minute
+    CHECK(pins.level[AGN_SD_CS] == HIGH && SPI.open == 0);
+}
+#endif
+
 int main() {
 #if defined(LORA_FEM_EN)
     // Two versions of the Heltec V4: the amplifier pulls its enable line down (V4.2) or up (V4.3).
@@ -114,6 +145,9 @@ int main() {
 #else
     run("radio set-up");
     { RadioHal r; CHECK(r.amplifier() == nullptr); }
+#endif
+#ifdef AGN_SD_CS
+    test_memory_card();
 #endif
     if (fails) { printf("  %d FAILED\n", fails); return 1; }
     return 0;
