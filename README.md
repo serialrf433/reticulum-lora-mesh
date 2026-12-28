@@ -127,7 +127,7 @@ Per-board notes, USB under WSL and troubleshooting:
 
 ### Routing
 
-![Animation: a packet travels from a phone through a companion node, five repeaters and a second companion node to another phone. Popups explain each decision: the cheapest route is picked and a spare kept; a repeater whose neighbour stops acknowledging switches to its spare; at a hop that works one way only the frame is sent blind, and a repeater with a confirmed route carries it on; the reply picks its own path](docs/img/routing.svg)
+![Animation: a packet travels from a phone through a companion node, five repeaters and a second companion node to another phone. Popups explain each decision: the cheapest route is picked and a spare kept; a repeater whose neighbour stops acknowledging switches to its spare; at a hop that works one way only the frame is sent blind, and a repeater with a confirmed route carries it on. The delivery receipt then travels back by a different path, over a link that only works in that direction](docs/img/routing.svg)
 
 Every node measures how well it hears each neighbour and learns from the neighbour's
 beacons how well it is heard. Those two figures are kept apart. Routes are distance
