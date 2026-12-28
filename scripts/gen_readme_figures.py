@@ -68,38 +68,10 @@ def roles():
         "another companion hands packets to a computer over USB.", "\n".join(b))
 
 # ---- 2. routing ----------------------------------------------------------------------
+# Animated, and with its own colours for the popups: gen_routing_figure.py.
 def routing():
-    W, H = 860, 360
-    N = {"A": (130, 190), "B": (430, 90), "C": (430, 290), "D": (730, 190)}
-    R = 24
-    def seg(a, b, off, cls, mk, width):
-        (x1, y1), (x2, y2) = N[a], N[b]
-        dx, dy = x2 - x1, y2 - y1; L = math.hypot(dx, dy); ux, uy = dx / L, dy / L; nx, ny = -uy, ux
-        sx, sy = x1 + ux * (R + 6) + nx * off, y1 + uy * (R + 6) + ny * off
-        ex, ey = x2 - ux * (R + 14) + nx * off, y2 - uy * (R + 14) + ny * off
-        return (f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{ex:.1f}" y2="{ey:.1f}" class="{cls}" stroke-width="{width}" '
-                f'marker-end="url(#{mk})"/>'), ((sx + ex) / 2 + nx * 14, (sy + ey) / 2 + ny * 14)
-    b = ['<defs>' + "".join(
-            f'<marker id="{i}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
-            f'<path d="M0 0L10 5L0 10z" class="{c}"/></marker>' for i, c in (("a1", "m1"), ("a2", "m2"), ("am", "mm"))) + '</defs>',
-         T(24, 34, "Each direction is measured, and each direction picks its own path", "t h")]
-    #        from to  q     role
-    links = [("A", "B", "0.95", "f"), ("B", "D", "0.90", "f"), ("D", "C", "0.90", "r"), ("C", "A", "0.95", "r"),
-             ("B", "A", "0.90", "-"), ("D", "B", "0.30", "-"), ("C", "D", "0.85", "-"), ("A", "C", "0.60", "-")]
-    for a, c, q, role in links:
-        cls, mk, wd = {"f": ("l1", "a1", 3), "r": ("l2", "a2", 3), "-": ("lm", "am", 1.5)}[role]
-        line, (lx, ly) = seg(a, c, 9, cls, mk, wd)
-        b.append(line)
-        b.append(T(lx, ly + 4, q, "t sm b" if role != "-" else "s sm", "middle"))
-    for k, (x, y) in N.items():
-        b.append(f'<circle cx="{x}" cy="{y}" r="{R}" class="box" stroke-width="2"/>' + T(x, y + 5, k, "t b", "middle"))
-    b += ['<line x1="24" y1="333" x2="54" y2="333" class="l1" stroke-width="3"/>' + T(62, 337, "A to D goes by B", "t sm"),
-          '<line x1="196" y1="333" x2="226" y2="333" class="l2" stroke-width="3"/>' + T(234, 337, "D to A comes back by C: B hears D badly (0.30)", "t sm"),
-          '<line x1="560" y1="333" x2="590" y2="333" class="lm" stroke-width="1.5"/>' + T(598, 337, "measured, not on these routes", "s sm"),
-          T(24, 54, "Link quality from 0 to 1, one figure per direction. Values are illustrative.", "s sm")]
-    svg("routing.svg", W, H, "Per-direction routing",
-        "Four nodes. Every link has a separate quality figure for each direction. Traffic from A to D goes "
-        "through B; the return from D to A goes through C because B receives D poorly.", "\n".join(b))
+    import gen_routing_figure
+    gen_routing_figure.write(os.path.join(OUT, "routing.svg"))
 
 # ---- 3. frames -----------------------------------------------------------------------
 def frames():
