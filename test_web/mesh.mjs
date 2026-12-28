@@ -38,7 +38,7 @@ export class Mesh {
   command(l) {
     this.lines.push(l);
     const [c, a, b, d] = l.split(' '), n = this.nodes[a];
-    if (c === 'info') this.say('fw 0.18.0-60-gtest  built today', 'board heltec-v3-esp32s3', `node ${GW}  neighbors=1 routes=3 blocked=0  role=companion  name=${this.name}`,
+    if (c === 'info') this.say('fw 0.18.0-60-gtest  built today', 'board ' + (this.board || 'heltec-v3-esp32s3'), `node ${GW}  neighbors=1 routes=3 blocked=0  role=companion  name=${this.name}`,
       `  nbr ${SOLAR}  q_rx=100 q_tx=100 (x100)  myAlias=245 theirAlias=220 rssi=-71 snr=12`,
       `  route dst=${GW} via=${GW} cost=0 hops=0`, `  route dst=${SOLAR} via=${SOLAR} cost=16 hops=1`, `  route dst=${FAR} via=${SOLAR} cost=32 hops=2`);
     else if (c === 'name') { if (a === 'clear') { this.name = ''; this.say('name cleared — advertising RLM-<id>'); }

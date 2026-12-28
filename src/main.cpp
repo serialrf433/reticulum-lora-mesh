@@ -2241,7 +2241,11 @@ static void telem_flood_batt() {
 
 // What this node is: a companion if a phone or computer can attach to it (RNode mode or
 // Bluetooth is on), otherwise a repeater. Nothing to set: it follows from those two.
+// A board with its own messenger serves a person too, with nothing attached.
 static bool node_companion() {
+#ifdef AGN_APP
+    return true;
+#endif
 #ifdef AGN_BLE
     if (ble_advertising) return true;
 #endif

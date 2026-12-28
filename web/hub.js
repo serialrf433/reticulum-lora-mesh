@@ -260,7 +260,13 @@ function act(what, line, re, after){
     else say('ok', '✓ '+(after ? after(t) : what+': '+t));
     return t; }); }
 // Which role the node really has, from what it reported.
-function roleShow(){ const sl=$('sleep_val').textContent, known = kissSaved!==null && sl!=='—';
+// A board with its own messenger (the T-Deck) is neither: nothing attaches to it, and it must not sleep.
+const OWN_APP = ['lilygo-tdeck-esp32s3'];
+let provBoard = '';
+function roleShow(){ const own = OWN_APP.includes(provBoard);
+  $('roles').classList.toggle('hide', own); $('role_hint').classList.toggle('hide', own);
+  if (own) { $('role_txt').textContent = 'This board has its own messenger: there is no role to set. It relays for other nodes as it is.'; return; }
+  const sl=$('sleep_val').textContent, known = kissSaved!==null && sl!=='—';
   const r = !known ? '' : kissSaved && sl==='off' ? 'companion' : !kissSaved && sl==='on' ? 'repeater' : 'none';
   $('card_companion').classList.toggle('on', r==='companion'); $('card_repeater').classList.toggle('on', r==='repeater');
   $('role_txt').textContent = r==='' ? '' : r==='none' ? 'This node is not set up as either one yet.' : 'This node is set up as a '+r+'.'; }
@@ -304,6 +310,7 @@ prov.onLine = t => {
     provNodeId = m[1].toUpperCase(); $('provNode').textContent = provNodeId; $('provNode').className='pill ok';
   }
   if ((m=t.match(/^fw[= ](\S+)/))) $('provFw').textContent='fw '+m[1];
+  if ((m=t.match(/^board (\S+)$/))) provBoard = m[1];                                // `info`
   if ((m=t.match(/PIN=(\d{6})/))) $('pin').textContent=m[1].split('').join(' ');
   // friendly name: `name: <v>` / `name set: <v>`; `(none …)`/cleared => blank
   if ((m=t.match(/^name(?: set)?: (.+)$/))) nameShow(m[1].startsWith('(none') ? '' : m[1]);
@@ -390,7 +397,7 @@ async function provDisconnect(){ const closing=prov.close(); provNodeId=null; pr
   $('provName').textContent=''; $('name_in').value='';
   $('provNode').textContent='not connected'; $('provNode').className='pill'; $('provFw').textContent='fw —';
   for (const id of ['ck-pin','ck-key','ck-kiss','ck-pwr']) mark(id,'','pending');
-  $('sleep_val').textContent='—'; $('lb_val').textContent='—'; kissSaved=null; roleShow(); await closing; }
+  $('sleep_val').textContent='—'; $('lb_val').textContent='—'; kissSaved=null; provBoard=''; roleShow(); await closing; }
 function needConn(){ if(!provConnected){ plog('⚠ connect to the node first (USB or BLE)'); say('bad','✗ Connect to the node first.'); return false; } return true; }
 
 async function applyRf(){
