@@ -250,7 +250,7 @@ fn keep_connected(app: tauri::AppHandle) {
 fn keep_watch(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let st = app.state::<AppState>();
-        let open = db::alerts(&st.db.lock().unwrap()).unwrap_or_default().into_iter().filter(|a| a.over_ts.is_none()).map(|a| (a.id, a.kind)).collect();
+        let open = db::open_alerts(&st.db.lock().unwrap()).unwrap_or_default().into_iter().collect();
         let mut w = alerts::Watch::new(open);
         let usual = Mutex::new(std::collections::BTreeMap::<String, (u64, Option<i32>)>::new());
         loop {
@@ -302,6 +302,14 @@ fn keep_watch(app: tauri::AppHandle) {
 #[tauri::command]
 fn alerts_list(state: State<'_, AppState>) -> Result<Vec<db::Alert>, String> {
     db::alerts(&state.db.lock().unwrap())
+}
+
+/// Empty the list of alerts. A trouble that still lasts is not told again; a new one is.
+#[tauri::command]
+fn alerts_clear(state: State<'_, AppState>) -> Result<Vec<db::Alert>, String> {
+    let db = state.db.lock().unwrap();
+    db::clear_alerts(&db)?;
+    db::alerts(&db)
 }
 
 // ---- Settings of the app ----
@@ -936,6 +944,7 @@ pub fn run() {
             node_command,
             node_remove,
             alerts_list,
+            alerts_clear,
             settings_get,
             settings_set,
             update_check,

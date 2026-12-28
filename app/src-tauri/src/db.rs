@@ -37,7 +37,8 @@ pub fn open(path: &Path) -> Result<Connection, String> {
          CREATE TABLE IF NOT EXISTS mobile (id TEXT PRIMARY KEY, mobile INTEGER NOT NULL);
          -- troubles told to the operator (`alerts.rs`); id '' = the gateway connection
          CREATE TABLE IF NOT EXISTS alert (
-           ts INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, over_ts INTEGER);",
+           ts INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, over_ts INTEGER,
+           cleared INTEGER NOT NULL DEFAULT 0);",
     )
     .map_err(|e| e.to_string())?;
     // added in 0.2.4; an older history gets the column once
@@ -47,6 +48,10 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     // added in 0.2.6
     if c.prepare("SELECT board FROM status LIMIT 0").is_err() {
         c.execute_batch("ALTER TABLE status ADD COLUMN board TEXT").map_err(|e| e.to_string())?;
+    }
+    // added in 0.2.7
+    if c.prepare("SELECT cleared FROM alert LIMIT 0").is_err() {
+        c.execute_batch("ALTER TABLE alert ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0").map_err(|e| e.to_string())?;
     }
     Ok(c)
 }
@@ -172,10 +177,10 @@ pub fn add_news(c: &Connection, ts: u64, n: &crate::alerts::News) -> Result<(), 
     .map_err(|e| e.to_string())
 }
 
-/// The newest alerts, and every one still open
+/// The newest alerts, and every one still open, without those the operator cleared away
 pub fn alerts(c: &Connection) -> Result<Vec<Alert>, String> {
     let mut q = c
-        .prepare("SELECT ts,id,kind,text,over_ts FROM alert WHERE over_ts IS NULL OR rowid > (SELECT COALESCE(MAX(rowid),0) FROM alert) - 100 ORDER BY ts DESC, rowid DESC")
+        .prepare("SELECT ts,id,kind,text,over_ts FROM alert WHERE cleared = 0 AND (over_ts IS NULL OR rowid > (SELECT COALESCE(MAX(rowid),0) FROM alert) - 100) ORDER BY ts DESC, rowid DESC")
         .map_err(|e| e.to_string())?;
     let rows = q
         .query_map([], |r| {
@@ -185,12 +190,25 @@ pub fn alerts(c: &Connection) -> Result<Vec<Alert>, String> {
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
+/// Every trouble that still lasts, as (node, kind): the cleared ones too, so that a trouble the
+/// operator cleared from the list is not told again while it goes on.
+pub fn open_alerts(c: &Connection) -> Result<Vec<(String, String)>, String> {
+    let mut q = c.prepare("SELECT id,kind FROM alert WHERE over_ts IS NULL").map_err(|e| e.to_string())?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// Empty the list the operator sees. The history table keeps every row.
+pub fn clear_alerts(c: &Connection) -> Result<(), String> {
+    c.execute("UPDATE alert SET cleared = 1 WHERE cleared = 0", []).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Close open alerts that no longer apply (the node was removed, the alert turned off)
 pub fn close_alerts(c: &Connection, ts: u64, still: &dyn Fn(&str, &str) -> bool) -> Result<bool, String> {
     let mut any = false;
-    for a in alerts(c)?.into_iter().filter(|a| a.over_ts.is_none() && !still(&a.id, &a.kind)) {
+    for (id, kind) in open_alerts(c)?.into_iter().filter(|(id, kind)| !still(id, kind)) {
         any = true;
-        add_news(c, ts, &crate::alerts::News { id: a.id, kind: a.kind, over: true, text: String::new() })?;
+        add_news(c, ts, &crate::alerts::News { id, kind, over: true, text: String::new() })?;
     }
     Ok(any)
 }
@@ -455,6 +473,28 @@ mod tests {
         assert!(close_alerts(&c, 10, &|id, _| id != "B").unwrap());
         assert!(!close_alerts(&c, 11, &|id, _| id != "B").unwrap());
         assert_eq!(alerts(&c).unwrap()[0].over_ts, Some(10));
+    }
+
+    #[test]
+    fn cleared_alerts_stay_away() {
+        let c = open(Path::new(":memory:")).unwrap();
+        let n = |id: &str, over| crate::alerts::News { id: id.into(), kind: "silent".into(), over, text: format!("{id} is silent") };
+        add_news(&c, 1, &n("A", false)).unwrap();
+        add_news(&c, 2, &n("B", false)).unwrap();
+        add_news(&c, 3, &n("B", true)).unwrap();
+        clear_alerts(&c).unwrap();
+        assert!(alerts(&c).unwrap().is_empty());
+        // A is still silent: known as open, so it is not told a second time
+        assert_eq!(open_alerts(&c).unwrap(), [("A".to_string(), "silent".to_string())]);
+        // it ends, unseen; the next trouble shows again
+        add_news(&c, 4, &n("A", true)).unwrap();
+        assert!(alerts(&c).unwrap().is_empty() && open_alerts(&c).unwrap().is_empty());
+        add_news(&c, 5, &n("A", false)).unwrap();
+        assert_eq!(alerts(&c).unwrap().iter().map(|a| a.ts).collect::<Vec<_>>(), [5]);
+        // a cleared trouble that no longer applies is closed like any other
+        clear_alerts(&c).unwrap();
+        assert!(close_alerts(&c, 6, &|_, _| false).unwrap());
+        assert!(open_alerts(&c).unwrap().is_empty());
     }
 
     #[test]

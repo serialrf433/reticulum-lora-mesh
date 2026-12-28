@@ -28,7 +28,7 @@ export const ble = like('ble.rs', 'BleNode', { address: 'AA:BB:CC:DD:EE:FF', nam
 export const radio = like('console.rs', 'Radio', { freq_hz: 906625000, bw_hz: 62500, sf: 7, cr: 5, power_dbm: 20, sync: '0x4D', preamble: 16 });
 export const info = like('console.rs', 'NodeInfo', { id: NEW, fw: '0.20.0', built: 'Dec 24', board: 'heltec-v3-esp32s3', noise_dbm: null, name: 'Attic', role: 'repeater', neighbors: 1, routes: 3, blocked: [], cell: null, batt_mv: 4000, batt_pct: 80, batt_note: null,
   sleep: false, lowbatt: [3300, 3600], radio_restarts: 0, arq_dropped: 0, nbrs: [nbr({ id: GW })], rf: radio(), routes_to: [] });
-export const conf = like('settings.rs', 'Settings', { reconnect: true, gateway: null, notify: true, alert_silent: true, silent_min: 30, alert_batt: true, batt_pct: 20, alert_noise: true, noise_db: 10, background: false, update_check: true });
+export const conf = like('settings.rs', 'Settings', { reconnect: true, gateway: null, notify: true, alert_silent: true, silent_min: 30, alert_batt: true, batt_pct: 20, alert_noise: true, noise_db: 10, background: false, update_check: true, theme: 'system' });
 export const alert = like('db.rs', 'Alert', { ts: 0, id: NEAR, kind: 'silent', text: '', over_ts: null });
 export const update = like('update.rs', 'Update', { version: '9.9.9', url: 'https://github.com/thatSFguy/reticulum-lora-mesh/releases/tag/app-v9.9.9' });
 export const flash = like('flash.rs', 'View', { phase: 'working', text: 'Writing the firmware', pct: 0 });
@@ -68,9 +68,9 @@ export const BACKEND = `(() => {
     mobile_list: () => strict(b.mobile, 'mobile'), node_mobile: a => { b.mobile[a.id] = a.mobile; },
     place_node: a => { if (a.lat == null) delete b.placed[a.id]; else b.placed[a.id] = { lat: a.lat, lon: a.lon, ts: 1 }; },
     node_remove: a => { const s = b.snap; if (a.remove) { (b.gone ||= {})[a.id] = s.nodes[a.id]; delete s.nodes[a.id]; s.removed[a.id] = 1; } else { s.nodes[a.id] = b.gone[a.id]; delete s.removed[a.id]; } },
-    alerts_list: () => strict(b.alerts, 'alert'), settings_get: () => strict(b.conf, 'conf'), settings_set: a => { b.conf = a.value; }, update_check: () => strict(b.update, 'update'),
+    alerts_list: () => strict(b.alerts, 'alert'), alerts_clear: () => { b.alerts = []; return []; }, settings_get: () => strict(b.conf, 'conf'), settings_set: a => { b.conf = a.value; }, update_check: () => strict(b.update, 'update'),
     node_history: () => strict(b.graphs, 'graphs'), history_export: () => 'C:\\\\Users\\\\me\\\\Downloads\\\\RLM-history-1.csv', node_setup: () => strict(b.done, 'done'),
-    ble_scan: () => strict(b.ble, 'ble'), read_node: () => strict(b.read, 'read'), ble_read_node: () => strict(b.read, 'read'), fw_version: () => '0.20.0', key_import: () => '1fcd07ee' + '0'.repeat(56),
+    ble_scan: () => strict(b.ble, 'ble'), read_node: () => strict(b.read, 'read'), ble_read_node: () => strict(b.read, 'read'), fw_version: () => b.fwver || '0.20.0', key_import: () => '1fcd07ee' + '0'.repeat(56),
     app_info: () => ({ version: '0.1.0', commit: 'abc', data_dir: 'd', tile_dir: 't' }) };
   Object.assign(b, window.__START || {}); localStorage.setItem('streets', '0');
   window.__TAURI__ = { core: { invoke: (c, a) => new Promise((ok, no) => setTimeout(() => { b.calls.push([c, a || {}]);

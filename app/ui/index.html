@@ -7,13 +7,17 @@
 <style>
   :root {
     --bg: #f3f5f7; --panel: #fff; --panel2: #f7f9fa; --ink: #1d2733; --muted: #5d6b7a; --line: #dde2e8; --hl: #eaf2f7;
-    --accent: #16536f; --accent-ink: #fff; --good: #2e7d4f; --warn: #a15c00; --bad: #b3261e; --series: #257de0;
+    --accent: #16536f; --accent-ink: #fff; --good: #2e7d4f; --warn: #a15c00; --bad: #b3261e; --series: #257de0; --placed: #1d2733; --est: #7b4fb8;
     font: 13.5px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); color-scheme: light dark;
   }
+  /* dark: as the computer is set, unless Settings says light or dark (data-theme on <html>) */
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #11161b; --panel: #1a2229; --panel2: #1f2932; --ink: #e4e9ee; --muted: #9aa8b5; --line: #2d3843; --hl: #22303b;
-            --accent: #5fb0d6; --accent-ink: #0b1a22; --good: #6cc48f; --warn: #e0a64a; --bad: #f08a80; --series: #338ced; }
+    :root:not([data-theme=light]) { --bg: #11161b; --panel: #1a2229; --panel2: #1f2932; --ink: #e4e9ee; --muted: #9aa8b5; --line: #2d3843; --hl: #22303b;
+            --accent: #5fb0d6; --accent-ink: #0b1a22; --good: #6cc48f; --warn: #e0a64a; --bad: #f08a80; --series: #338ced; --placed: #e4e9ee; --est: #b99be8; }
   }
+  :root[data-theme=dark] { --bg: #11161b; --panel: #1a2229; --panel2: #1f2932; --ink: #e4e9ee; --muted: #9aa8b5; --line: #2d3843; --hl: #22303b;
+            --accent: #5fb0d6; --accent-ink: #0b1a22; --good: #6cc48f; --warn: #e0a64a; --bad: #f08a80; --series: #338ced; --placed: #e4e9ee; --est: #b99be8; color-scheme: dark; }
+  :root[data-theme=light] { color-scheme: light; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }   /* also where a rule below sets a display */
   html, body { height: 100%; margin: 0; }
@@ -110,8 +114,6 @@
   #legend svg { vertical-align: -3px; margin-right: 5px; }
   #attr { right: 8px; bottom: 8px; padding: 1px 6px; font-size: 11px; }
   #tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; max-width: 320px; box-shadow: 0 2px 8px rgba(0,0,0,.18); z-index: 3; }
-  :root { --placed: #1d2733; --est: #7b4fb8; }
-  @media (prefers-color-scheme: dark) { :root { --placed: #e4e9ee; --est: #b99be8; } }
   dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); max-width: 520px; }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   .bar { height: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; margin: 10px 0 4px; }
@@ -127,6 +129,10 @@
   .frow .lab { color: var(--muted); min-width: 5.5em; }
   pre { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; font-size: 11.5px; max-height: 260px; }
 </style>
+<script>
+// before anything is drawn: light or dark as chosen in Settings ('' or absent: as the computer is set)
+{ const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; }
+</script>
 </head>
 <body>
 <header id="top">
@@ -210,7 +216,8 @@
 <dialog id="alertdlg" style="width:90vw">
   <h3>Alerts</h3>
   <div id="alertlist"></div>
-  <div style="display:flex;justify-content:flex-end"><button id="alertclose" class="primary">Close</button></div>
+  <p class="note" id="alertnote" hidden>Clearing empties this list. A trouble that still lasts is not told a second time; the next one is. The saved history keeps them all.</p>
+  <div style="display:flex;gap:8px;justify-content:space-between"><button id="alertclear" hidden>Clear the list</button><span></span><button id="alertclose" class="primary">Close</button></div>
 </dialog>
 
 <dialog id="confdlg">
@@ -225,6 +232,7 @@
     <label><input type="checkbox" id="c-noise"> The noise at a node is <input type="number" id="c-noise-db" min="5" max="40"> dB above its usual</label>
     <label><input type="checkbox" id="c-notify"> Show them as notifications of this computer too</label>
     <h2>This app</h2>
+    <label>Light or dark: <select id="c-theme"><option value="system">as this computer is set</option><option value="light">light</option><option value="dark">dark</option></select></label>
     <label><input type="checkbox" id="c-update"> Ask GitHub once a day whether there is a newer version</label>
     <div><button id="export">Save the history as a table</button> <span id="exportmsg" style="overflow-wrap:anywhere"></span></div>
   </div>
@@ -264,6 +272,15 @@ function learnName(id, name) { if (name && names[id] !== name) { names[id] = nam
 const shortId = (id) => id.slice(0, 8);
 const label = (id) => names[id] ? `${esc(names[id])} <span class="id muted">${esc(shortId(id))}</span>` : `<span class="id">${esc(shortId(id))}</span>`;
 const nowS = () => Math.floor(Date.now() / 1000);
+// Text is being marked inside `el`: drawing it again now would drop the mark before it can be copied.
+// The page is drawn again every few seconds and with every report; that waits until the mark is gone.
+function marking(el) {
+  const s = getSelection();
+  return !!el && !!s && !s.isCollapsed && s.rangeCount > 0 && el.contains(s.getRangeAt(0).commonAncestorContainer);
+}
+// Boards with their own messenger: a person uses them directly, nothing connects to them.
+const OWN_APP = ['lilygo-tdeck-esp32s3'];
+const roleName = (role, board) => OWN_APP.includes(board) ? 'Companion' : role === 'companion' ? 'Companion' : role === 'repeater' ? 'Repeater' : '';
 
 let busy = false;
 function setBusy(b) { busy = b; document.querySelectorAll('aside button').forEach((x) => x.disabled = b); }
@@ -272,7 +289,7 @@ let view = 'net';
 function tab(which) {
   view = which;
   $('#tab-net').classList.toggle('on', which === 'net'); $('#tab-fw').classList.toggle('on', which === 'fw');
-  setKey = null;
+  setKey = null; if (which === 'fw') fwVerAt = 0;
   render();
 }
 $('#tab-net').onclick = () => tab('net');
@@ -477,6 +494,7 @@ function renderNetTable() {
   $('#lefthd').textContent = `Network${nodes.length ? ` · ${nodes.length} nodes` : ''}`;
   showMap(netMode === 'map');
   if (netMode === 'map') { drawMap(); return; }
+  if (marking(el)) return;
   if (!nodes.length) { el.innerHTML = '<div class="empty">No nodes yet.</div>' + removedLine(); bindRemoved(el); return; }
   for (const v of nodes) if (v.status) learnName(v.id, v.status.name);
   const gwNode = gw.gateway && gw.nodes[gw.gateway];
@@ -489,7 +507,7 @@ function renderNetTable() {
       const old = gwFw && s.fw && fwShort(s.fw) !== fwShort(gwFw);
       const busyTag = v.pending ? '<span class="tag">sending…</span>' : '';
       return `<tr class="click${selected === v.id ? ' sel' : ''}" data-id="${esc(v.id)}">
-        <td>${label(v.id)}${aclTag(v)}${busyTag}<div class="sub">${s.role === 'companion' ? 'Companion' : s.role === 'repeater' ? 'Repeater' : ''}${v.hops != null && !v.is_gateway ? ` · ${v.hops} hop${v.hops === 1 ? '' : 's'}` : ''}</div></td>
+        <td>${label(v.id)}${aclTag(v)}${busyTag}<div class="sub">${roleName(s.role, s.board)}${v.hops != null && !v.is_gateway ? ` · ${v.hops} hop${v.hops === 1 ? '' : 's'}` : ''}</div></td>
         <td class="n">${batteryCell(v)}</td>
         <td class="n">${uptime(s.up_min)}${s.up_min != null && s.up_min < 60 ? '<div><span class="tag warn" style="margin:0">restarted</span></div>' : ''}</td>
         <td class="n" title="${esc(s.fw || '')}">${esc(fwShort(s.fw) || '—')}${old ? '<div><span class="tag warn" style="margin:0">differs</span></div>' : ''}</td>
@@ -538,7 +556,7 @@ function renderDetail() {
     <div class="id muted">${esc(v.id)}</div>
     ${outcomeBanner(v)}
     <dl class="facts">
-      <dt>Role</dt><dd>${s.role === 'companion' ? 'Companion' : s.role === 'repeater' ? 'Repeater' : '—'}${s.ble != null ? ` · Bluetooth ${s.ble ? 'on' : 'off'}` : ''}</dd>
+      <dt>Role</dt><dd>${OWN_APP.includes(s.board) ? 'Companion · its own messenger' : `${roleName(s.role, s.board) || '—'}${s.ble != null ? ` · Bluetooth ${s.ble ? 'on' : 'off'}` : ''}`}</dd>
       <dt>Battery</dt><dd>${batteryCell(v)}</dd>
       <dt>Up for</dt><dd>${uptime(s.up_min)}</dd>
       <dt>Firmware</dt><dd>${esc(s.fw || '—')}</dd>
@@ -556,6 +574,7 @@ function renderDetail() {
   // redrawn when the node reports other settings (a fresh reply after a Set), not while typing
   const key = [v.id, v.is_gateway, v.acl, !!(gw && gw.key_pub), gw && gw.running,
     JSON.stringify(v.status && v.status.settings || null), v.status && v.status.name].join('|');
+  if (key === setKey && $('#settings') && marking(el)) return;
   if (key !== setKey || !$('#settings')) {
     el.innerHTML = `<div id="dinfo">${info}</div>${graphsHtml(v)}<div id="settings">${settingsHtml(v)}</div>${removeHtml(v)}`;
     setKey = key; bindSettings(v); bindGraphs();
@@ -722,7 +741,7 @@ function renderRead() {
     <div class="id muted">${esc(n.id)}</div>
     <div class="note">Read over ${esc(nodeVia)} in ${(nodeRead.millis / 1000).toFixed(1)} s</div>
     <dl class="facts">
-      <dt>Role</dt><dd>${n.role === 'companion' ? 'Companion: a phone or computer can connect' : n.role === 'repeater' ? 'Repeater' : 'not reported by this firmware'}</dd>
+      <dt>Role</dt><dd>${OWN_APP.includes(n.board) ? 'Companion: it has its own messenger, nothing connects to it' : n.role === 'companion' ? 'Companion: a phone or computer can connect' : n.role === 'repeater' ? 'Repeater' : 'not reported by this firmware'}</dd>
       <dt>Battery</dt><dd>${n.batt_mv ? volts(n.batt_mv) + (n.batt_pct != null ? ` · ${n.batt_pct}%` : '') : `<span class="muted">${esc(n.batt_note || 'not measured')}</span>`}</dd>
       <dt>Firmware</dt><dd>${esc(n.fw || '?')} <span class="sub">${esc(n.built || '')}</span></dd>
       ${n.board ? `<dt>Board</dt><dd>${esc(boardLabel(n.board))}</dd>` : ''}
@@ -767,11 +786,15 @@ const OTHER_BOARDS = [
 const boardLabel = (b) => (FW_BOARDS.concat(OTHER_BOARDS).find((x) => x[0] === b) || [0, b])[1];
 // each node's board: as it reported it, or as last chosen here
 const fwBoardOf = JSON.parse((localStorage.getItem('fwboard') || '{}').replace(/"agn-/g, '"'));   // 0.1.3 and older saved agn-<board>
-let fwSel = null, fwKey = null, fwVer = null, fwMsg = '';
+let fwSel = null, fwKey = null, fwVer = null, fwVerAt = 0, fwVerBusy = false, fwMsg = '';
 const fwActive = (f) => f && ['starting', 'erasing', 'sending'].includes(f.phase);
+// Asked again when the tab is opened and every 5 minutes while it shows: a build published while
+// the app runs must not leave the old number standing (the image itself is always fetched fresh).
 async function fwVersion() {
-  if (fwVer !== null) return; fwVer = '';
-  try { fwVer = await invoke('fw_version'); } catch (e) { fwVer = ''; }
+  if (fwVerBusy || (fwVer !== null && Date.now() - fwVerAt < 300000)) return;
+  fwVerBusy = true;
+  try { fwVer = await invoke('fw_version'); } catch (e) { if (fwVer === null) fwVer = ''; }
+  fwVerAt = Date.now(); fwVerBusy = false;
   const el = $('#fwver'); if (el) el.textContent = fwVer ? `newest build: ${fwVer}` : '';
 }
 function fwMins(s) { return s < 90 ? 'under 2 min' : `about ${Math.round(s / 60)} min`; }
@@ -800,6 +823,8 @@ function renderFw() {
   const nodes = Object.values(gw && gw.nodes || {}).filter((v) => !v.is_gateway);
   $('#lefthd').textContent = 'Update which node';
   const L = $('#leftbd'), keepTop = $('#fwusb') ? L.scrollTop : 0;
+  if (marking(L) && $('#fwusb')) { /* leave the list as it is */ }
+  else {
   if (!gw || !gw.running) L.innerHTML = '<div class="empty">Connect a gateway first: "Use as gateway" on a node near this computer.</div>';
   else if (!nodes.length) L.innerHTML = '<div class="empty">The gateway has not heard of other nodes yet.</div>';
   else {
@@ -816,6 +841,7 @@ function renderFw() {
   }
   L.insertAdjacentHTML('beforeend', '<div id="fwusb" style="padding:0 10px 10px"></div>'); renderFwUsb();
   if (keepTop) L.scrollTop = keepTop;
+  }
   $('#righthd').textContent = 'Firmware update';
   const R = $('#rightbd');
   const v = gw && fwSel && gw.nodes[fwSel];
@@ -862,8 +888,8 @@ function renderFw() {
       const st = v.status || {};   // the restart itself is safe on a low battery; a node that then dies looks like a failed update
       $('#fwgowarn').textContent = st.batt_pct != null && st.batt_pct < 20 ? `Its battery was at ${st.batt_pct}%${st.batt_mv ? ` (${(st.batt_mv / 1000).toFixed(2)} V)` : ''} at the last report. The image keeps: you can charge the node first and install later.` : '';
       $('#fwgodlg').showModal(); };
-    fwVersion();
   }
+  fwVersion();
   const mine = f && f.target === v.id ? f : null;
   const can = gw.running && gw.key_pub && aclOk(v) && !v.pending;
   $('#fwsend').disabled = !can || fwActive(f) || instBusy(f) || fwMsg === 'starting' || !($('#fwboard').value || $('#fwfile').files[0]);
@@ -873,7 +899,7 @@ function renderFw() {
   const pct = mine && mine.total ? 100 * mine.have / mine.total : 0;
   const cls = mine && mine.phase === 'failed' ? 'err' : mine && mine.phase === 'staged' ? 'good' : '';
   const inst = mine && mine.install;
-  $('#fwprog').innerHTML = `${inst ? installPanel(inst) : outcomeBanner(v)}
+  if (!marking($('#fwprog'))) $('#fwprog').innerHTML = `${inst ? installPanel(inst) : outcomeBanner(v)}
     ${why ? `<p class="warn">${esc(why)}</p>` : ''}
     ${fwMsg && fwMsg !== 'starting' ? `<p class="err">${esc(fwMsg)}</p>` : ''}
     ${inst && mine.phase === 'installing' ? `<p class="note">${esc(mine.image)} · ${Math.ceil(mine.size / 1024)} KB</p>` : mine ? `<div class="bar"><div style="width:${pct}%"></div></div>

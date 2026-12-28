@@ -248,6 +248,54 @@ const tests = {
     await event('alerts', ALERTS().map(a => ({ ...a, over_ts: 9 }))); assert.doesNotMatch(await text('#alertlist'), /now Ridge/); assert.equal(await text('#alertbtn'), 'Alerts');
     await fresh({ alerts: [F.alert({ ts: 5, text: '<img src=x onerror=alert(1)>' })] }); await click('#alertbtn'); assert.match(await text('#alertlist'), /<img/);
   },
+  async 'alerts: the list can be cleared'() {
+    await fresh(); await click('#alertbtn'); assert.ok(!await seen('#alertclear'), 'nothing to clear'); await click('#alertclose');
+    await fresh({ alerts: ALERTS() }); assert.equal(await text('#alertbtn'), 'Alerts (1)'); await click('#alertbtn'); assert.match(await text('#alertnote'), /still lasts is not told a second time/);
+    await click('#alertclear'); assert.deepEqual(await calls('alerts_clear'), [{}]); assert.match(await text('#alertlist'), /None so far/); assert.ok(!await seen('#alertclear')); assert.equal(await text('#alertbtn'), 'Alerts');
+    await event('alerts', [ALERTS()[0]]); assert.match(await text('#alertlist'), /now Ridge/, 'the next trouble shows'); assert.ok(await seen('#alertclear'));
+    await fresh({ alerts: ALERTS(), fail: { alerts_clear: 'The history could not be written' } }); await click('#alertbtn'); await click('#alertclear'); assert.match(await text('#alertnote'), /could not be written/); assert.match(await text('#alertlist'), /Ridge/);
+  },
+  async 'light or dark is chosen in the settings and kept for the next start'() {
+    const bg = () => ev(`getComputedStyle(document.documentElement).backgroundColor`), LIGHT = 'rgb(243, 245, 247)', DARK = 'rgb(17, 22, 27)';
+    await fresh(); assert.equal(await bg(), LIGHT); await click('#setbtn'); assert.equal(await ev(`document.getElementById('c-theme').value`), 'system');
+    await choose('#c-theme', 'dark'); assert.equal(await bg(), LIGHT, 'not before Save'); await click('#confsave'); assert.equal(await bg(), DARK);
+    assert.equal((await calls('settings_set'))[0].value.theme, 'dark'); assert.equal(await ev(`localStorage.getItem('theme')`), 'dark');
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    try {
+      await fresh({ conf: F.conf({ theme: 'light' }) }, { theme: 'light' }); assert.equal(await bg(), LIGHT, 'light on a dark computer');
+      await fresh(); assert.equal(await bg(), DARK, 'as the computer is set');
+      await fresh({ conf: F.conf({ theme: 'system' }) }, { theme: 'dark' }); assert.equal(await bg(), DARK, 'what the settings say wins over what was kept'); assert.equal(await ev(`localStorage.getItem('theme')`), null);
+    } finally { await cdp('Emulation.setEmulatedMedia', { features: [] }); }
+    await fresh({ conf: F.conf({ theme: 'dark' }) }, { theme: 'dark' }); assert.equal(await bg(), DARK); await pickNode(NEAR);
+    assert.equal(await ev(`getComputedStyle(document.querySelector('#rightbd')).color`), 'rgb(228, 233, 238)');
+  },
+  async 'marked text stays marked when news arrives'() {
+    const mark = sel => ev(`(e => { const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return String(s); })(document.querySelector(${JSON.stringify(sel)}))`);
+    const marked = () => ev(`String(getSelection())`);
+    await fresh(); await pickNode(NEAR); const id = await mark('#dinfo .id'); assert.equal(id, NEAR);
+    await emit(withNode(NEAR, { status_ts: 5 })); await ev(`gw.now += 60; renderNetTable(); renderDetail()`); assert.equal(await marked(), NEAR, 'in the details');
+    await ev(`getSelection().removeAllRanges()`); await emit(withNode(NEAR, { missed_in_row: 3 })); assert.match(await text('#dinfo'), /no answer ×3/, 'drawn again once nothing is marked');
+    const cell = await mark(`#leftbd tr[data-id="${OLD}"] td.n[title]`); assert.match(cell, /0\.18\.0/);
+    await emit(withNode(OLD, { missed_in_row: 9 })); assert.equal(await marked(), cell, 'in the list');
+    await ev(`getSelection().removeAllRanges()`); await emit(withNode(OLD, { missed_in_row: 9 })); assert.match(await text('#leftbd'), /no answer ×9/);
+    await click('#tab-fw'); await pickNode(NEAR); const fwid = await mark('#fwform .id'); await emit(sending()); assert.equal(await marked(), fwid, 'on the firmware tab'); assert.match(await text('#fwprog'), /612 of 1834/, 'the progress still moves');
+  },
+  async 'the newest build is asked for again, not kept from the start'() {
+    await fresh(); await click('#tab-fw'); await pickNode(NEAR); await until(`document.querySelector('#fwver').textContent === 'newest build: 0.20.0'`);
+    await ev(`fake.fwver = '0.24.1'`); await emit(F.mesh()); await sleep(60); assert.equal(await text('#fwver'), 'newest build: 0.20.0', 'not with every report');
+    await click('#tab-net'); await click('#tab-fw'); await until(`document.querySelector('#fwver')?.textContent === 'newest build: 0.24.1'`);
+    await ev(`fake.fwver = '0.24.2'; fwVerAt -= 301000`); await emit(F.mesh()); await until(`document.querySelector('#fwver').textContent === 'newest build: 0.24.2'`);
+    await ev(`fake.fail.fw_version = 'offline'; fwVerAt -= 301000`); await emit(F.mesh()); await sleep(60); assert.equal(await text('#fwver'), 'newest build: 0.24.2', 'the last known stays when the page cannot be reached');
+  },
+  async 'a board with its own messenger is a companion with no role to set'() {
+    const deck = F.info({ board: 'lilygo-tdeck-esp32s3', role: 'repeater', name: 'Deck' });   // firmware before 0.24.1 calls it a repeater
+    await fresh({ snap: { ...F.nothing(), key_pub: F.mesh().key_pub }, ports: [F.port({ family: 'esp32' })], read: F.nodeRead({ node: deck }), done: F.done() }); await press('Read');
+    assert.match(await text('#readbd'), /Role Companion: it has its own messenger/); assert.ok(!await seen('#su-role')); assert.match(await text('#setup'), /none to set: this board has its own messenger/);
+    await type('#su-name', 'Pocket'); await click('#su-go'); assert.deepEqual(await calls('node_setup'), [{ port: 'COM7', plan: { name: 'Pocket', role: '', trust: true } }]);
+    await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Deck', board: 'lilygo-tdeck-esp32s3', role: 'repeater' }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion/); await pickNode(NEAR); assert.match(await text('#dinfo'), /Role Companion · its own messenger/);
+    assert.match(await text(`#leftbd tr[data-id="${OLD}"]`), /Repeater/, 'other boards as they report');
+  },
   // ---- the app's settings ----
   async 'settings of the app are shown, changed and refused with the reason'() {
     await fresh({ conf: F.conf({ silent_min: 45, notify: false }) }); await click('#setbtn');
