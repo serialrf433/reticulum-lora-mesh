@@ -69,6 +69,7 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
 
     // The sender itself is one hop away. Its announce says so with a self-route, but a
     // beacon no longer has room for every route every time, so take it from the beacon.
+    routes_.alive(from);
     routes_.offer(from, from, link_cost, 1, now_ms);
 
     for (uint8_t i = 0; i < a.n_routes; i++) {
@@ -85,7 +86,10 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
         // are. Anything else may be our own route coming back by way of a third node.
         const Route* cur = routes_.find(adv.dst);
         const bool spare_ok = adv.next_hop == adv.dst || (cur && adv.cost < cur->cost);
-        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms, spare_ok);
+        // A destination we just lost: believed from a node that hears it itself, or that is
+        // nearer to it than we ever were. Anything else is most likely our own old route.
+        const bool trusted = adv.next_hop == adv.dst || adv.cost < routes_.lost_cost(adv.dst) - 1e-4f;
+        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms, spare_ok, trusted);
     }
     return waiting;
 }
@@ -161,6 +165,20 @@ void Router::build_announce(Announce& out, uint16_t rotate, uint8_t max_reports,
     // Advertise our routing table. The self-route (dst==me, cost 0) takes its turn like
     // any other: a receiver on this firmware learns the direct route from the beacon
     // itself (on_beacon), and older firmware still sees it once per rotation.
+    // First what we just lost, as unreachable (a hop count past the ceiling: every version reads
+    // that as a withdrawal). With more of those than fit, they take turns.
+    uint8_t n_gone = 0;
+    for (uint8_t i = 0; i < MAX_GONE; i++) if (routes_.gone_at(i)->used) n_gone++;
+    for (uint8_t k = 0; k < MAX_GONE && n_gone; k++) {
+        const Gone* g = routes_.gone_at((uint8_t)((k + rotate) % MAX_GONE));
+        if (!g->used) continue;
+        out.routes[out.n_routes].dst      = g->dst;
+        out.routes[out.n_routes].next_hop = node_id_t{};
+        out.routes[out.n_routes].cost     = COST_INF;
+        out.routes[out.n_routes].hops     = (uint8_t)(MAX_HOPS + 1);
+        out.n_routes++;
+    }
+
     uint8_t n_rt = 0;
     for (uint8_t i = 0; i < MAX_ROUTES; i++) if (routes_.at(i)->used) n_rt++;
     skip = (routes_fit && n_rt > routes_fit) ? (uint8_t)(((uint32_t)rotate * routes_fit) % n_rt) : 0;
@@ -195,7 +213,7 @@ void Router::tick(uint32_t now_ms, uint32_t neighbor_timeout_ms, uint32_t route_
     for (uint8_t i = 0; i < n; i++) {
         routes_.drop_via(removed[i]);  // immediate reroute, don't wait for timeout
     }
-    routes_.prune(now_ms, route_timeout_ms);
+    routes_.prune(now_ms, route_timeout_ms, GONE_PERIODS * period_ms_);
 }
 
 } // namespace mesh

@@ -7,6 +7,7 @@
 // routing, and independent forward/return paths over asymmetric links (Req 3).
 
 #include <unity.h>
+#include <stdio.h>
 #include <vector>
 #include <functional>
 #include "router.h"
@@ -268,6 +269,81 @@ void tearDown() {}
 
 // A beacon has room for only a few routes and reports. Both rotate, so over successive
 // beacons everything is advertised, and nothing is listed twice in one beacon.
+// A node that is switched off must be forgotten soon. Four nodes that all hear each other, and a
+// fifth, X, that stops. One of the four lost X a little earlier than the rest. Seen on a bench:
+// the route to X then went round between the others, one hop longer each time, for 40 minutes.
+static int rounds_until_forgotten(bool lossy) {
+    static const node_id_t NX = nid_from_u32(0xE);
+    Router A(NA), B(NB), C(NC), D(ND), X(NX);
+    Sim sim; sim.nodes = {&A, &B, &C, &D, &X};
+    bool a_hears_x = true;
+    int n = 0;
+    sim.q = [&](node_id_t f, node_id_t t) -> float {
+        if (f == NX && t == NA && !a_hears_x) return 0.0f;
+        if (lossy && ((n + f.b[15] * 3 + t.b[15]) % 4) == 0) return 0.0f;   // a quarter of all beacons lost
+        return 0.9f;
+    };
+    auto step = [&](const std::vector<node_id_t>& on) {
+        sim.round(on);
+        for (Router* r : sim.nodes) r->tick(sim.now);
+        n++;
+    };
+    for (int i = 0; i < 12; i++) step({NA, NB, NC, ND, NX});
+    a_hears_x = false;                                   // A misses X's last beacons
+    for (int i = 0; i < 3; i++) step({NA, NB, NC, ND, NX});
+    n = 0;
+    for (int i = 0; i < 400; i++) {                      // X is off
+        step({NA, NB, NC, ND});
+        bool any = false;
+        for (Router* r : {&A, &B, &C, &D}) if (!r->next_hop(NX).is_zero()) any = true;
+        if (!any) {
+            // ... and it must stay forgotten
+            for (int k = 0; k < 40; k++) {
+                step({NA, NB, NC, ND});
+                for (Router* r : {&A, &B, &C, &D}) if (!r->next_hop(NX).is_zero()) return 1000 + i;
+            }
+            return i + 1;
+        }
+    }
+    return 400;
+}
+
+// The other side of that: a node that moves away, from next to us to two relays off, must be found
+// again. A - B - C in a line; X starts beside A and ends beside C only.
+void test_node_that_moves_away_is_found_again() {
+    static const node_id_t NX = nid_from_u32(0xE);
+    Router A(NA), B(NB), C(NC), X(NX);
+    Sim sim; sim.nodes = {&A, &B, &C, &X};
+    bool moved = false;
+    sim.q = [&](node_id_t f, node_id_t t) -> float {
+        auto link = [&](node_id_t x, node_id_t y) { return (f == x && t == y) || (f == y && t == x); };
+        if (link(NA, NB) || link(NB, NC)) return 0.9f;
+        if (link(NX, NA)) return moved ? 0.0f : 0.9f;
+        if (link(NX, NC)) return moved ? 0.9f : 0.0f;
+        return 0.0f;
+    };
+    auto step = [&]() { sim.round({NA, NB, NC, NX}); for (Router* r : sim.nodes) r->tick(sim.now); };
+    for (int i = 0; i < 12; i++) step();
+    TEST_ASSERT_TRUE(NX == A.next_hop(NX));
+    moved = true;
+    int n = 0;
+    while (n < 60 && !(NB == A.next_hop(NX))) { step(); n++; }
+    char m[48]; snprintf(m, sizeof(m), "found again after %d rounds", n);
+    TEST_MESSAGE(m);
+    // the neighbour timeout, then the time a lost node is not re-learned second-hand, then the news
+    TEST_ASSERT_LESS_OR_EQUAL((int)(NEIGHBOR_TIMEOUT_MS / 10000) + GONE_PERIODS + 4, n);
+    TEST_ASSERT_TRUE(NC == B.next_hop(NX));
+}
+
+void test_switched_off_node_is_forgotten() {
+    const int timeout_rounds = (int)(NEIGHBOR_TIMEOUT_MS / 10000);
+    const int clean = rounds_until_forgotten(false), lossy = rounds_until_forgotten(true);
+    char m[64]; snprintf(m, sizeof(m), "clean=%d lossy=%d", clean, lossy);
+    TEST_MESSAGE(m);
+    TEST_ASSERT_LESS_OR_EQUAL(timeout_rounds + 4, clean);
+    TEST_ASSERT_LESS_OR_EQUAL(timeout_rounds + 8, lossy);
+}
+
 void test_announce_rotates_routes() {
     Router R(NA);
     Announce in; in.origin = NB; in.n_reports = 0; in.caps = 0; in.n_routes = 5;
@@ -637,5 +713,7 @@ int main(int, char**) {
     RUN_TEST(test_report_falls_when_beacons_stop);
     RUN_TEST(test_parked_node_that_hears_only_the_repeater);
     RUN_TEST(test_parked_node_idle_then_message);
+    RUN_TEST(test_switched_off_node_is_forgotten);
+    RUN_TEST(test_node_that_moves_away_is_found_again);
     return UNITY_END();
 }

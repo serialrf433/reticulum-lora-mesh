@@ -138,8 +138,10 @@ vector (Babel style), computed for each direction on its own, so the way out and
 way back may use different relays. A hop costs 1 divided by how well the next node hears
 us, and a hop that is not confirmed costs 50; the route with the lowest total is used and
 the next best is kept as a spare. When a neighbour leaves a frame unacknowledged through
-every retry, the node stops trusting that link and sends by the spare at once. Beacons
-are signed, and a node id is the hash of the node's public key, so a node cannot claim
+every retry, the node stops trusting that link and sends by the spare at once. A node
+that loses its last route to a destination says so in its next beacons, and for a few
+beacons takes no second-hand route to it, so a node that is switched off is forgotten
+and not passed round between the others. Beacons are signed, and a node id is the hash of the node's public key, so a node cannot claim
 another's address.
 
 ### Frames

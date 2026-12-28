@@ -18,6 +18,8 @@ namespace mesh {
 // Default liveness windows. A neighbour/route unseen for this long is dropped.
 constexpr uint32_t NEIGHBOR_TIMEOUT_MS = 90000;   // ~9 missed 10 s beacons
 constexpr uint32_t ROUTE_TIMEOUT_MS    = 90000;
+// Beacon periods a lost destination is announced as unreachable and not re-learned second-hand.
+constexpr uint8_t  GONE_PERIODS        = 4;
 
 // Max links a node can have administratively blocked at once.
 constexpr uint8_t MAX_BLOCKED = 8;
