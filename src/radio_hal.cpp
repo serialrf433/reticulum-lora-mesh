@@ -104,6 +104,29 @@ void AGN_ISR_ATTR RadioHal::isr() {
     dio1_flag_ = true;
 }
 
+#ifdef AGN_SD_CS
+// A memory card on the radio's SPI wires. Fresh from power-up it is in its native mode: it
+// reads the clock and data lines all the time, its select line means nothing, and when 48
+// bits in a row happen to form a command with a valid check value it answers on the data
+// line the radio is reading. (Found on a T-Deck: one firmware chunk in 1800 held such a
+// run, and the byte after it reached the radio's buffer changed, checksum and all.)
+// "Go idle" with the select line low switches the card to SPI rules for as long as it has
+// power; from then on it ignores the wires while its select line is high. Without a card
+// this does nothing. Repeated now and then (poll) for a card put in later.
+static void sd_card_off_bus() {
+    static const uint8_t go_idle[] = { 0x40, 0x00, 0x00, 0x00, 0x00, 0x95 };
+    pinMode(AGN_SD_CS, OUTPUT); digitalWrite(AGN_SD_CS, HIGH);
+    SPI.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+    for (uint8_t i = 0; i < 10; i++) SPI.transfer(0xFF);         // 80 clocks: lets it finish whatever it thought it saw
+    digitalWrite(AGN_SD_CS, LOW);
+    for (uint8_t b : go_idle) SPI.transfer(b);
+    for (uint8_t i = 0; i < 10; i++) if (SPI.transfer(0xFF) != 0xFF) break;   // its answer, if a card is there
+    digitalWrite(AGN_SD_CS, HIGH);
+    SPI.transfer(0xFF);                                           // and it lets go of the data line
+    SPI.endTransaction();
+}
+#endif
+
 int16_t RadioHal::begin(RadioRxCallback on_rx, const RadioCfg& cfg) {
     instance_ = this;
     on_rx_    = on_rx;
@@ -131,6 +154,11 @@ int16_t RadioHal::begin(RadioRxCallback on_rx, const RadioCfg& cfg) {
 #else
     SPI.setPins(LORA_SPI_MISO, LORA_SPI_SCK, LORA_SPI_MOSI);
     SPI.begin();
+#endif
+
+#ifdef AGN_SD_CS
+    pinMode(LORA_SPI_NSS, OUTPUT); digitalWrite(LORA_SPI_NSS, HIGH);   // the radio must not take these bytes
+    sd_card_off_bus();
 #endif
 
     int16_t st = configure();
@@ -398,6 +426,10 @@ void RadioHal::start_pending_tx() {
 }
 
 bool RadioHal::poll() {
+#ifdef AGN_SD_CS
+    { static uint32_t last = 0;                  // a card put in after start-up
+      if (state_ == RX && !dio1_flag_ && pend_len_ == 0 && millis() - last > 30000UL) { last = millis(); sd_card_off_bus(); } }
+#endif
     // An interrupt that is already flagged is handled below, however late we got here.
     if (refused_ || !dio1_flag_) {
         switch (mesh::radio_watch(state_ != RX, op_start_ms_, op_limit_ms_, millis(),
