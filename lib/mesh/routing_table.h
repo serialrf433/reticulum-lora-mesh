@@ -29,6 +29,15 @@ struct Route {
     uint8_t   hops       = 0;
     uint32_t  updated_ms = 0;
     bool      used       = false;
+    // The best route to `dst` by another neighbour, taken when the first one fails.
+    // alt_hop all zero = none.
+    node_id_t alt_hop    = {};
+    float     alt_cost   = COST_INF;
+    uint32_t  alt_ms     = 0;
+    uint8_t   alt_hops   = 0;
+    bool      spare_ok   = false;   // the route in use would itself do as a spare
+
+    bool has_alt() const { return !alt_hop.is_zero(); }
 };
 
 class RoutingTable {
@@ -36,22 +45,34 @@ public:
     // Pin the self-route (dst == me, cost 0). Never overwritten by offers.
     void set_self(node_id_t me, uint32_t now_ms);
 
-    // Offer a candidate route to `dst` via `next_hop`. Accepted if it's strictly
+    // Offer a candidate route to `dst` via `next_hop`. Taken if it's strictly
     // better, OR if it comes from the current next hop (so worsening/withdrawal of
-    // the in-use path is honoured). Rejected if it exceeds the hop/cost ceiling.
-    // Returns true if the table changed.
-    bool offer(node_id_t dst, node_id_t next_hop, float cost, uint8_t hops, uint32_t now_ms);
+    // the in-use path is honoured); otherwise the best of the rest is kept as the spare.
+    // Rejected if it exceeds the hop/cost ceiling.
+    // `spare_ok` = this offer may be kept as the spare. A spare is used without asking anyone,
+    // so it must not be a path that leads back through us: see Router::on_beacon.
+    // Returns true if the route in use changed or was refreshed.
+    bool offer(node_id_t dst, node_id_t next_hop, float cost, uint8_t hops, uint32_t now_ms,
+               bool spare_ok = true);
 
     const Route* find(node_id_t dst) const;
 
     // Next hop to reach `dst`, or 0 if no route.
     node_id_t next_hop(node_id_t dst) const;
 
-    // Drop routes older than `timeout_ms` (self-route exempt).
+    // Drop routes older than `timeout_ms` (self-route exempt), spares after a third of it.
     void prune(uint32_t now_ms, uint32_t timeout_ms);
 
+    // `via` no longer offers a way to `dst` (it goes through us now).
+    void withdraw(node_id_t dst, node_id_t via);
+
+    // The link to `via` became dearer or cheaper by `delta`: every route over it does too,
+    // and a spare that is now better takes over at once.
+    void shift_via(node_id_t via, float delta);
+
     // Drop every route whose next hop is `via` (used when a neighbour dies, for
-    // immediate reroute instead of waiting for the timeout).
+    // immediate reroute instead of waiting for the timeout). The spare takes over, except
+    // for the route to `via` itself.
     void drop_via(node_id_t via);
 
     uint8_t count() const;
@@ -60,6 +81,9 @@ public:
 private:
     Route*   find_mut(node_id_t dst);
     Route*   alloc(node_id_t dst);
+    static void drop_alt(Route& r);
+    static void promote(Route& r);      // the spare replaces the route; without one it is gone
+    static bool settle(Route& r);       // swap the two if the spare is better
 
     node_id_t self_ = {};
     Route     slots_[MAX_ROUTES];

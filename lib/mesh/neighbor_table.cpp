@@ -68,22 +68,46 @@ Neighbor* NeighborTable::heard(node_id_t id, float q, uint32_t now_ms) {
         n->unreported  = 0;
         n->gap_last    = n->gap_prev = REPORT_GAP_START;
         n->reported    = false;
+        n->distrust    = n->strikes = 0;
+        n->live        = 1.0f;
         n->my_alias    = alloc_alias();   // assign our local alias for this neighbour
     }
     n->q_rx = ewma_quality(n->q_rx, q);
+    n->live += (1.0f - n->live) * LIVE_GAIN;
+    if (n->live > 0.99f) n->live = 1.0f;
+    n->due_ms = now_ms;
+    n->missed = 0;
     n->last_heard_ms = now_ms;
     return n;
 }
 
 void NeighborTable::set_tx_report(node_id_t id, float q) {
     Neighbor* n = find(id);
-    if (n) n->q_tx = ewma_quality(n->q_tx, q);
+    if (!n) return;
+    // Its figure is smoothed already. A fall is taken as it is: it may mean the neighbour
+    // has stopped hearing us, and averaging that in over several reports costs minutes.
+    n->q_tx = (n->q_tx >= 0.0f && q < n->q_tx) ? q : ewma_quality(n->q_tx, q);
 }
 
-bool NeighborTable::note_report(node_id_t id, bool named) {
+bool NeighborTable::age(node_id_t id, uint32_t now_ms, uint32_t period_ms) {
+    Neighbor* n = find(id);
+    if (!n || !period_ms) return false;
+    bool changed = false;
+    // Beacons come a period to a period and a quarter apart; half a period of grace for one
+    // that waited for a free channel.
+    while ((uint32_t)(now_ms - n->due_ms) > period_ms + period_ms / 2) {
+        n->due_ms += period_ms + period_ms / 8;
+        if (n->missed < 255) n->missed++;
+        if (n->missed > LIVE_FREE && n->live > 0.001f) { n->live *= LIVE_MISS; changed = true; }
+    }
+    return changed;
+}
+
+bool NeighborTable::note_report(node_id_t id, bool named, uint32_t now_ms) {
     Neighbor* n = find(id);
     if (!n) return false;
     if (named) {
+        if (n->distrust && (int32_t)(now_ms - n->hold_ms) >= 0) n->distrust--;
         if (n->reported) { n->gap_prev = n->gap_last; n->gap_last = (uint8_t)(n->unreported + 1); }
         n->reported   = true;
         n->unreported = 0;
@@ -94,6 +118,23 @@ bool NeighborTable::note_report(node_id_t id, bool named) {
     if (n->q_tx < 0.0f || n->unreported <= 2 * period + 1) return false;
     n->q_tx = -1.0f;
     return true;
+}
+
+bool NeighborTable::failed(node_id_t id, uint32_t now_ms, uint32_t hold_ms) {
+    Neighbor* n = find(id);
+    if (!n || n->distrust) return false;     // several frames given up at once count once
+    if (n->strikes < 3) n->strikes++;
+    n->distrust = (uint8_t)(1u << (n->strikes - 1));   // 1, 2, 4 reports after the wait
+    n->hold_ms  = now_ms + hold_ms;
+    return true;
+}
+
+bool NeighborTable::answered(node_id_t id) {
+    Neighbor* n = find(id);
+    if (!n) return false;
+    const bool was = n->distrust != 0;
+    n->distrust = n->strikes = 0;
+    return was;
 }
 
 void NeighborTable::set_their_alias(node_id_t id, link_addr_t alias) {
@@ -141,7 +182,8 @@ float NeighborTable::tx_cost(node_id_t id) const {
     const Neighbor* n = find(id);
     // Unknown q_tx -> assume the worst usable quality so a not-yet-confirmed
     // reverse link is expensive but still routable (asymmetric links are used).
-    float q = (n && n->q_tx > 0.0f) ? n->q_tx : Q_MIN;
+    // The same for one that has just stopped answering.
+    float q = (n && n->q_tx > 0.0f && !n->distrust) ? n->q_tx * n->live : Q_MIN;
     if (q < Q_MIN) q = Q_MIN;
     return 1.0f / q;
 }

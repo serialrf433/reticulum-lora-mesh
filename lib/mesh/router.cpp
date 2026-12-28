@@ -43,6 +43,7 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
     // 1) Learn the link. q_rx from the frame we just received; q_tx from the
     //    sender's report of how well it hears us.
     bool waiting = neighbors_.find(from) == nullptr;
+    const float cost_before = waiting ? -1.0f : neighbors_.tx_cost(from);
     if (uptime_s >= 0 && neighbors_.restarted(from, (uint16_t)uptime_s, now_ms)) waiting = true;
     if (!neighbors_.heard(from, instant_q_rx, now_ms)) waiting = false;   // table full
     if (uptime_s >= 0) neighbors_.set_uptime(from, (uint16_t)uptime_s);
@@ -56,13 +57,15 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
             break;
         }
     }
-    neighbors_.note_report(from, named);     // left out for too long = it no longer hears us
+    neighbors_.note_report(from, named, now_ms);   // left out for too long = it no longer hears us
     routes_.set_self(my_id_, now_ms);
 
     // 2) Relax routes. Cost of the first hop (me -> from) is directional: it
     //    depends on how well `from` hears me (1/q_tx). This is what makes the
     //    forward and reverse paths independent.
     const float link_cost = neighbors_.tx_cost(from);
+    // Every route over this link moves with it, not only the two or so in this beacon.
+    if (cost_before >= 0.0f && link_cost != cost_before) routes_.shift_via(from, link_cost - cost_before);
 
     // The sender itself is one hop away. Its announce says so with a self-route, but a
     // beacon no longer has room for every route every time, so take it from the beacon.
@@ -71,13 +74,34 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
     for (uint8_t i = 0; i < a.n_routes; i++) {
         const Announce::RouteAdv& adv = a.routes[i];
         if (adv.dst == my_id_)      continue;  // that's us
-        if (adv.next_hop == my_id_) continue;  // split horizon: their path loops through us
+        if (adv.next_hop == my_id_) {          // split horizon: their path loops through us ...
+            routes_.withdraw(adv.dst, from);   // ... so ours must not go through them
+            continue;
+        }
 
         float   cand_cost = link_cost + adv.cost;
         uint8_t cand_hops = (uint8_t)(adv.hops + 1);
-        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms);
+        // Fit to be a spare: the sender has its own link to `dst`, or is closer to it than we
+        // are. Anything else may be our own route coming back by way of a third node.
+        const Route* cur = routes_.find(adv.dst);
+        const bool spare_ok = adv.next_hop == adv.dst || (cur && adv.cost < cur->cost);
+        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms, spare_ok);
     }
     return waiting;
+}
+
+bool Router::link_failed(node_id_t id, uint32_t now_ms) {
+    const float before = neighbors_.tx_cost(id);
+    if (!neighbors_.failed(id, now_ms, DISTRUST_PERIODS * period_ms_)) return false;
+    routes_.shift_via(id, neighbors_.tx_cost(id) - before);
+    return true;
+}
+
+bool Router::link_answered(node_id_t id) {
+    const float before = neighbors_.tx_cost(id);
+    if (!neighbors_.answered(id)) return false;
+    routes_.shift_via(id, neighbors_.tx_cost(id) - before);
+    return true;
 }
 
 uint8_t Router::reports_for(uint16_t room) const {
@@ -113,7 +137,7 @@ void Router::build_announce(Announce& out, uint16_t rotate, uint8_t max_reports,
     uint8_t skip = (n_nb > max_reports) ? (uint8_t)(((uint32_t)rotate * max_reports) % n_nb) : 0;
     auto report = [&out](const Neighbor* n) {
         out.reports[out.n_reports].id    = n->id;
-        out.reports[out.n_reports].q     = n->q_rx;
+        out.reports[out.n_reports].q     = n->report_q();   // how well, and whether still
         out.reports[out.n_reports].alias = n->my_alias;       // the alias to use for me
         out.n_reports++;
     };
@@ -158,6 +182,14 @@ void Router::build_announce(Announce& out, uint16_t rotate, uint8_t max_reports,
 }
 
 void Router::tick(uint32_t now_ms, uint32_t neighbor_timeout_ms, uint32_t route_timeout_ms) {
+    period_ms_ = neighbor_timeout_ms / 9;
+    for (uint8_t i = 0; i < MAX_NEIGHBORS; i++) {
+        const Neighbor* nb = neighbors_.at(i);
+        if (!nb->used) continue;
+        const node_id_t id = nb->id;
+        const float before = neighbors_.tx_cost(id);
+        if (neighbors_.age(id, now_ms, period_ms_)) routes_.shift_via(id, neighbors_.tx_cost(id) - before);
+    }
     node_id_t removed[MAX_NEIGHBORS];
     uint8_t n = neighbors_.prune(now_ms, neighbor_timeout_ms, removed, MAX_NEIGHBORS);
     for (uint8_t i = 0; i < n; i++) {
