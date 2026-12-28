@@ -3416,9 +3416,10 @@ static void print_info() {
           case ESP_RST_BROWNOUT: w = "supply voltage dropped"; break;
           case ESP_RST_DEEPSLEEP: w = "woke from sleep"; break;
           case ESP_RST_EXT:      w = "reset button"; break;
-          default:               w = "unknown"; break;
+          default:               w = nullptr; break;                    // newer causes, such as a reset over USB
       }
-      snprintf(dl, sizeof(dl), "last start: %s", w);
+      if (w) snprintf(dl, sizeof(dl), "last start: %s", w);
+      else   snprintf(dl, sizeof(dl), "last start: other (%d)", (int)esp_reset_reason());
       Serial.println(dl); }
 #endif
     Serial.println(agc_line(dl, sizeof(dl)));
