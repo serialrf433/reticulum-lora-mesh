@@ -199,6 +199,10 @@
 #  define LORA_VEXT_ON_LEVEL  HIGH
 #  define AGN_OFF_PINS   { 42 }        // screen backlight: nothing is drawn yet
 #  define AGN_HIGH_PINS  { 12, 39 }    // select lines of the screen and the SD card
+// A memory card starts out listening to the shared wires whatever its select line says, and
+// answers on the radio's data line when radio bytes happen to look like a card command. It is
+// told once to use SPI rules, after which it keeps quiet unless selected (radio_hal.cpp).
+#  define AGN_SD_CS      39
 // The board definition's LED is an RGB LED on GPIO 48, which is a microphone clock here.
 #  undef LED_BUILTIN
 
