@@ -33,6 +33,19 @@ constexpr uint8_t TOLD_ENOUGH = 2;
 // The rotation period assumed for a neighbour's reports until two of them were seen.
 constexpr uint8_t REPORT_GAP_START = 4;
 
+// `live` falls to this share with the third beacon in a row that did not come, and again
+// with each further one; a beacon that does come takes it this far back towards 1. One or
+// two lost beacons change nothing: on a busy channel one in ten is lost, and routes must
+// not move for that. (Simulated on random 8-node meshes at 10 % loss: from the third miss,
+// one route change per node and hour and the same route quality as without; from the
+// second, ten to fifteen changes.)
+constexpr float   LIVE_MISS      = 0.35f;
+constexpr float   LIVE_GAIN      = 0.5f;
+constexpr uint8_t LIVE_FREE      = 2;      // misses in a row that cost nothing
+// Beacon periods for which a neighbour's reports of us are not believed after a frame to it
+// failed: by then it has missed three of our beacons, if it no longer hears us, and says so.
+constexpr uint8_t DISTRUST_PERIODS = 4;
+
 struct Neighbor {
     node_id_t id        = {};
     float     q_rx      = -1.0f;  // <0 = unknown
@@ -55,11 +68,23 @@ struct Neighbor {
     bool      reported  = false;  // it has reported us at least once
     uint16_t  up_s      = 0;      // uptime in its last beacon (16 bits, wraps after 18 h) ...
     bool      has_up    = false;  // ... if that beacon carried one
-    // A frame to it went unanswered through all its retries: for this many of its beacons that
-    // report us the link counts as nearly unusable. More each time (`strikes`) until it answers.
+    // A frame to it went unanswered through all its retries: the link counts as nearly unusable
+    // until `hold_ms` has passed and this many of its beacons have reported us after that.
+    // More each time (`strikes`) until it answers. The wait is there because its reports of us
+    // stay good for a while after it has stopped hearing us (see `live`).
     uint8_t   distrust  = 0;
     uint8_t   strikes   = 0;
+    uint32_t  hold_ms   = 0;
+    // Share of its recent beacons that arrived, 1 = all. `q_rx` says how well a beacon was
+    // heard, this says whether they still come. Both go into what we report to it and into
+    // what a frame to it costs (its ACK has to come back). Without it, a neighbour that
+    // went out of earshot was reported and used at its last good value until it timed out.
+    float     live      = 1.0f;
+    uint32_t  due_ms    = 0;      // the wait for its next beacon started here
+    uint8_t   missed    = 0;      // beacons in a row that did not come
     bool      used      = false;
+
+    float report_q() const { return q_rx * live; }
 
     bool asymmetric() const {
         if (q_rx < 0.0f || q_tx < 0.0f) return false;
@@ -83,12 +108,20 @@ public:
     // out for more than twice its usual rotation, it no longer hears us: q_tx goes back to
     // unknown, which makes the link expensive, and the next report brings it straight back.
     // True if this beacon made the link go silent.
-    bool note_report(node_id_t id, bool named);
+    bool note_report(node_id_t id, bool named, uint32_t now_ms = 0);
+
+    // Count the beacons of `id` that are overdue (one every `period_ms`, a quarter more at
+    // most). True if that changed `live`.
+    bool age(node_id_t id, uint32_t now_ms, uint32_t period_ms);
+    // A frame addressed to us came from `id`: it is there, whatever its beacons do (a node
+    // holds them back during a transfer).
+    void frame_heard(node_id_t id, uint32_t now_ms) { Neighbor* n = find(id); if (n) { n->due_ms = now_ms; n->missed = 0; } }
 
     // A frame to `id` was given up / was acknowledged. True if that changed what the link costs.
     // Without the first, a link that is gone stays in use until the neighbour times out: six
     // minutes at the default settings, however many frames are lost on it.
-    bool failed(node_id_t id);
+    // `hold_ms`: how long its reports of us are not believed.
+    bool failed(node_id_t id, uint32_t now_ms, uint32_t hold_ms);
     bool answered(node_id_t id);
 
     // Record the alias this neighbour assigned to us (their_alias), learned when
@@ -126,9 +159,9 @@ public:
     Neighbor* find(node_id_t id);
     const Neighbor* find(node_id_t id) const;
 
-    // Cost of sending TO `id` (a frame travelling me -> id), = 1 / q_tx, i.e. it
-    // depends on how well *they* hear *me*. Returns a large finite cost when q_tx
-    // is unknown/zero so the link is usable-but-expensive, never infinite.
+    // Cost of sending TO `id` (a frame travelling me -> id), = 1 / (q_tx * live): how
+    // well *they* hear *me*, and whether their beacons still reach me. Returns a large
+    // finite cost when q_tx is unknown/zero so the link is usable-but-expensive, never infinite.
     float tx_cost(node_id_t id) const;
 
     // Drop neighbours not heard within `timeout_ms`. Removed IDs are written to

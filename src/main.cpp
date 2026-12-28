@@ -1627,7 +1627,7 @@ static uint32_t diag_rerouted = 0;
 static void arq_failed(void* /*ctx*/, node_id_t via, const uint8_t* f, uint16_t len) {
     if (!router) return;
     ev('F', f, len);
-    router->link_failed(via);
+    router->link_failed(via, millis());
     NetHeader net;
     if (len < HEADER_BYTES) return;
     memcpy(&net, f + sizeof(LinkHeader), sizeof(net));
@@ -2537,6 +2537,7 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
 #ifdef AGN_EVLOG
     if (!bench_lost.is_zero() && link_from == bench_lost) return;
 #endif
+    if (router && !link_from.is_zero()) router->frame_heard(link_from, millis());
 
     // A link-layer ACK addressed to us: clear the matching pending frame, done.
     if (lh.flags & LINK_FLAG_IS_ACK) {
