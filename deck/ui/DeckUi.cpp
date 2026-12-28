@@ -359,14 +359,15 @@ static void shownName(const Person& p, char* out, size_t size) {
   if (out[0] == 0) shortAddr(p.addr, out, 4);
 }
 
-// "-63 dBm  2 radio hops  1 RNS hop"; as much of it as is known. Radio hops: LoRa relays inside the
-// mesh. RNS hops: Reticulum's own count, between Reticulum nodes.
+// "-63 dBm  Hops:RLM 2,RNS 1"; as much of it as is known. RLM: LoRa relays inside the mesh.
+// RNS: Reticulum's own count, between Reticulum nodes.
 static void signalText(const Signal& s, char* out, size_t size) {
-  char a[16] = "", b[20] = "", c[16] = "";
+  char a[16] = "", b[12] = "", c[12] = "";
   if (s.ok) snprintf(a, sizeof(a), "%d dBm", (int)lroundf(s.rssi));
-  if (s.mesh_hops) snprintf(b, sizeof(b), "%u radio hop%s", s.mesh_hops, s.mesh_hops == 1 ? "" : "s");
-  if (s.hops) snprintf(c, sizeof(c), "%u RNS hop%s", s.hops, s.hops == 1 ? "" : "s");
-  snprintf(out, size, "%s%s%s%s%s", a, *a && (*b || *c) ? "  " : "", b, *b && *c ? "  " : "", c);
+  if (s.mesh_hops) snprintf(b, sizeof(b), "RLM %u", s.mesh_hops);
+  if (s.hops) snprintf(c, sizeof(c), "RNS %u", s.hops);
+  const bool hops = *b || *c;
+  snprintf(out, size, "%s%s%s%s%s%s", a, *a && hops ? "  " : "", hops ? "Hops:" : "", b, *b && *c ? "," : "", c);
 }
 
 static void agoText(uint32_t heard_ms, char* out, size_t size) {
@@ -2144,8 +2145,8 @@ void DeckUi::drawDetails() {
       snprintf(v, sizeof(v), "%d dBm", (int)lroundf(s.rssi)); row(receipt ? "Receipt RSSI" : "RSSI", v);
       snprintf(v, sizeof(v), "%.1f dB", s.snr); row(receipt ? "Receipt SNR" : "SNR", v);
     }
-    num(receipt ? "Receipt radio" : "Radio hops", s.mesh_hops);
-    num(receipt ? "Receipt RNS" : "Reticulum hops", s.hops);
+    num(receipt ? "Receipt RLM" : "RLM hops", s.mesh_hops);
+    num(receipt ? "Receipt RNS" : "RNS hops", s.hops);
   };
   if (!m) {
     Person p;
