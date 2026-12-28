@@ -385,6 +385,101 @@ void test_beacon_gives_direct_route() {
     TEST_ASSERT_EQUAL_UINT8(1, r->hops);
 }
 
+// --- failed deliveries move traffic to the spare at once ------------------------
+static float full_mesh(node_id_t, node_id_t) { return 0.9f; }
+
+static void test_failed_link_switches_at_once() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C}; sim.q = full_mesh;
+    sim.converge({NA, NB, NC}, 6);
+    TEST_ASSERT_TRUE(NC == A.next_hop(NC));          // direct
+    TEST_ASSERT_TRUE(A.link_failed(NC));             // no beacon and no time passes
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));          // the other link is untouched
+    TEST_ASSERT_FALSE(A.link_failed(NC));            // a second frame lost with it counts once
+}
+
+// C is out of range for good: A stays on the relay, whatever B goes on saying.
+static void test_failed_link_stays_off_while_silent() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C}; sim.q = full_mesh;
+    sim.converge({NA, NB, NC}, 6);
+    sim.q = [](node_id_t f, node_id_t t) -> float {
+        return ((f == NA && t == NC) || (f == NC && t == NA)) ? 0.0f : 0.9f;
+    };
+    A.link_failed(NC);
+    for (int i = 0; i < 20; i++) { sim.round({NA, NB, NC}); TEST_ASSERT_TRUE(NB == A.next_hop(NC)); }
+}
+
+// A link that only had a bad moment is used again: after its beacons report us, or at once
+// when it acknowledges a frame. Each further failure without an answer keeps it off longer.
+static void test_failed_link_comes_back() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C}; sim.q = full_mesh;
+    sim.converge({NA, NB, NC}, 6);
+    int want[4] = {2, 4, 8, 8};
+    for (int k = 0; k < 4; k++) {
+        TEST_ASSERT_TRUE(A.link_failed(NC));
+        int rounds = 0;
+        while (!(NC == A.next_hop(NC)) && rounds < 20) { sim.round({NA, NB, NC}); rounds++; }
+        TEST_ASSERT_EQUAL_INT(want[k], rounds);
+    }
+    A.link_failed(NC);
+    TEST_ASSERT_TRUE(A.link_answered(NC));
+    TEST_ASSERT_TRUE(NC == A.next_hop(NC));
+    TEST_ASSERT_FALSE(A.link_answered(NC));
+}
+
+// Without another way the failed link stays in use, so a node with one neighbour is not cut off.
+static void test_failed_link_without_spare_is_kept() {
+    Router A(NA), B(NB);
+    Sim sim; sim.nodes = {&A, &B}; sim.q = full_mesh;
+    sim.converge({NA, NB}, 4);
+    TEST_ASSERT_TRUE(A.link_failed(NB));
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));
+    sim.converge({NA, NB}, 3);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));
+}
+
+// A spare that would come back through us is no spare: C reaches D only by A.
+static void test_no_spare_through_ourselves() {
+    Router A(NA), C(NC), D(ND);
+    Sim sim; sim.nodes = {&A, &C, &D};
+    sim.q = [](node_id_t f, node_id_t t) -> float {
+        return ((f == NC && t == ND) || (f == ND && t == NC)) ? 0.0f : 0.9f;
+    };
+    sim.converge({NA, NC, ND}, 6);
+    TEST_ASSERT_TRUE(NA == C.next_hop(ND));
+    A.link_failed(ND);
+    TEST_ASSERT_TRUE(ND == A.next_hop(ND));
+}
+
+// One-sided link with working traffic: A hears C well, C does not get A's frames. There goes by
+// the relay, back stays direct.
+static void test_one_sided_link_there_by_relay_back_direct() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C};
+    sim.q = [](node_id_t f, node_id_t t) -> float { return (f == NA && t == NC) ? 0.1f : 0.9f; };
+    sim.converge({NA, NB, NC}, 8);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NA == C.next_hop(NA));
+}
+
+// A lost neighbour's routes go to the spare when it times out, with no wait for a beacon.
+static void test_timeout_uses_spare() {
+    Router A(NA), B(NB), C(NC), D(ND);
+    Sim sim; sim.nodes = {&A, &B, &C, &D};
+    sim.q = [](node_id_t f, node_id_t t) -> float {
+        if ((f == NA && t == NC) || (f == NC && t == NA)) return 0.0f;
+        return (f == NB || t == NB) ? 0.9f : 0.6f;
+    };
+    sim.converge({NA, NB, NC, ND}, 8);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    for (int i = 0; i < 9; i++) sim.round({NA, NC, ND});     // B silent
+    sim.now += 5000; A.tick(sim.now, 90000, 270000);
+    TEST_ASSERT_TRUE(ND == A.next_hop(NC));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_link_metric_monotonic_and_clamped);
@@ -402,5 +497,12 @@ int main(int, char**) {
     RUN_TEST(test_first_beacon_reports_everybody);
     RUN_TEST(test_neighbour_restart_seen_from_uptime);
     RUN_TEST(test_beacon_gives_direct_route);
+    RUN_TEST(test_failed_link_switches_at_once);
+    RUN_TEST(test_failed_link_stays_off_while_silent);
+    RUN_TEST(test_failed_link_comes_back);
+    RUN_TEST(test_failed_link_without_spare_is_kept);
+    RUN_TEST(test_no_spare_through_ourselves);
+    RUN_TEST(test_one_sided_link_there_by_relay_back_direct);
+    RUN_TEST(test_timeout_uses_spare);
     return UNITY_END();
 }

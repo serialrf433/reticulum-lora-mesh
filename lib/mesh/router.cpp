@@ -71,13 +71,34 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
     for (uint8_t i = 0; i < a.n_routes; i++) {
         const Announce::RouteAdv& adv = a.routes[i];
         if (adv.dst == my_id_)      continue;  // that's us
-        if (adv.next_hop == my_id_) continue;  // split horizon: their path loops through us
+        if (adv.next_hop == my_id_) {          // split horizon: their path loops through us ...
+            routes_.withdraw(adv.dst, from);   // ... so ours must not go through them
+            continue;
+        }
 
         float   cand_cost = link_cost + adv.cost;
         uint8_t cand_hops = (uint8_t)(adv.hops + 1);
-        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms);
+        // Fit to be a spare: the sender has its own link to `dst`, or is closer to it than we
+        // are. Anything else may be our own route coming back by way of a third node.
+        const Route* cur = routes_.find(adv.dst);
+        const bool spare_ok = adv.next_hop == adv.dst || (cur && adv.cost < cur->cost);
+        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms, spare_ok);
     }
     return waiting;
+}
+
+bool Router::link_failed(node_id_t id) {
+    const float before = neighbors_.tx_cost(id);
+    if (!neighbors_.failed(id)) return false;
+    routes_.shift_via(id, neighbors_.tx_cost(id) - before);
+    return true;
+}
+
+bool Router::link_answered(node_id_t id) {
+    const float before = neighbors_.tx_cost(id);
+    if (!neighbors_.answered(id)) return false;
+    routes_.shift_via(id, neighbors_.tx_cost(id) - before);
+    return true;
 }
 
 uint8_t Router::reports_for(uint16_t room) const {

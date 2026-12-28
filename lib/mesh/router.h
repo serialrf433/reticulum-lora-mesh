@@ -89,6 +89,11 @@ public:
     // Forwarding decision: next hop toward `dst`, or 0 if unknown.
     node_id_t next_hop(node_id_t dst) const { return routes_.next_hop(dst); }
 
+    // A frame to neighbour `id` went unanswered through all its retries, or was acknowledged.
+    // The first moves every route over that link to its spare at once. True if anything changed.
+    bool link_failed(node_id_t id);
+    bool link_answered(node_id_t id);
+
     // --- administrative link blocking (Tier-1 "block a bad link") ---
     // Block the link to neighbour `id`: its beacons are ignored and existing routes
     // through it are torn down, so the node routes *around* it. This is the node-local

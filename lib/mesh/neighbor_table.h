@@ -55,6 +55,10 @@ struct Neighbor {
     bool      reported  = false;  // it has reported us at least once
     uint16_t  up_s      = 0;      // uptime in its last beacon (16 bits, wraps after 18 h) ...
     bool      has_up    = false;  // ... if that beacon carried one
+    // A frame to it went unanswered through all its retries: for this many of its beacons that
+    // report us the link counts as nearly unusable. More each time (`strikes`) until it answers.
+    uint8_t   distrust  = 0;
+    uint8_t   strikes   = 0;
     bool      used      = false;
 
     bool asymmetric() const {
@@ -80,6 +84,12 @@ public:
     // unknown, which makes the link expensive, and the next report brings it straight back.
     // True if this beacon made the link go silent.
     bool note_report(node_id_t id, bool named);
+
+    // A frame to `id` was given up / was acknowledged. True if that changed what the link costs.
+    // Without the first, a link that is gone stays in use until the neighbour times out: six
+    // minutes at the default settings, however many frames are lost on it.
+    bool failed(node_id_t id);
+    bool answered(node_id_t id);
 
     // Record the alias this neighbour assigned to us (their_alias), learned when
     // their announce reports us. No-op if we don't know the neighbour yet.

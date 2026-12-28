@@ -143,6 +143,29 @@ static void test_on_sent_restarts_wait() {
 void setUp() {}
 void tearDown() {}
 
+// Giving up names the neighbour and hands back the frame; an ACK names the neighbour too.
+struct Fail { int n = 0; node_id_t to = {}; uint16_t len = 0; uint8_t first = 0; int resends = 0; };
+static bool fail_resend(void* c, const uint8_t*, uint16_t) { ((Fail*)c)->resends++; return true; }
+static void on_fail(void* c, node_id_t to, const uint8_t* f, uint16_t len) {
+    Fail* x = (Fail*)c; x->n++; x->to = to; x->len = len; x->first = f[0];
+}
+static void test_give_up_and_ack_name_the_neighbour() {
+    LinkArq arq; Fail f;
+    arq.track(5, nid_from_u32(0xB), FRAME, sizeof(FRAME), 0, 100, 1);
+    arq.track(6, nid_from_u32(0xC), FRAME, sizeof(FRAME), 0, 100, 1);
+    node_id_t by = {};
+    TEST_ASSERT_TRUE(arq.on_ack(6, &by));
+    TEST_ASSERT_TRUE(by == nid_from_u32(0xC));
+    arq.tick(100, fail_resend, &f, on_fail);
+    TEST_ASSERT_EQUAL_INT(0, f.n);
+    arq.tick(200, fail_resend, &f, on_fail);
+    TEST_ASSERT_EQUAL_INT(1, f.resends);
+    TEST_ASSERT_EQUAL_INT(1, f.n);
+    TEST_ASSERT_TRUE(f.to == nid_from_u32(0xB));
+    TEST_ASSERT_EQUAL_UINT16(sizeof(FRAME), f.len);
+    TEST_ASSERT_EQUAL_UINT8(1, f.first);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_ack_clears_pending);
@@ -153,5 +176,6 @@ int main(int, char**) {
     RUN_TEST(test_unmatched_ack_ignored);
     RUN_TEST(test_pending_table_full);
     RUN_TEST(test_ack_stops_resend);
+    RUN_TEST(test_give_up_and_ack_name_the_neighbour);
     return UNITY_END();
 }

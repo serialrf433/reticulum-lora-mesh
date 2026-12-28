@@ -39,6 +39,10 @@ constexpr uint16_t ARQ_FRAME_MAX   = 255;   // the radio's hard frame cap — an
 // copy reaches the radio).
 typedef bool (*ArqResendFn)(void* ctx, const uint8_t* frame, uint16_t len);
 
+// Called by tick() for each frame it gives up on. `frame` is valid until the callback
+// tracks another frame: copy it first to send it again.
+typedef void (*ArqFailFn)(void* ctx, node_id_t next_hop, const uint8_t* frame, uint16_t len);
+
 class LinkArq {
 public:
     // Next link sequence number to stamp (node-wide, skips 0).
@@ -58,11 +62,12 @@ public:
     bool on_sent(uint8_t link_seq, uint32_t now_ms, uint32_t timeout_ms);
 
     // An ACK for `link_seq` arrived — clear the pending entry. True if it matched.
-    bool on_ack(uint8_t link_seq);
+    // `from`, if given, is set to the neighbour the frame went to.
+    bool on_ack(uint8_t link_seq, node_id_t* from = nullptr);
 
     // Advance time: retransmit any frame whose timeout elapsed (via `fn`), or give
     // up on those out of retries. Returns how many were given up this call.
-    uint8_t tick(uint32_t now_ms, ArqResendFn fn, void* ctx);
+    uint8_t tick(uint32_t now_ms, ArqResendFn fn, void* ctx, ArqFailFn fail = nullptr);
 
     // Retransmits queued so far for a pending frame (0 on its first send or if unknown).
     // The caller widens the wait with it, so two nodes whose frames collided do not

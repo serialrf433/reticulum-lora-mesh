@@ -68,6 +68,7 @@ Neighbor* NeighborTable::heard(node_id_t id, float q, uint32_t now_ms) {
         n->unreported  = 0;
         n->gap_last    = n->gap_prev = REPORT_GAP_START;
         n->reported    = false;
+        n->distrust    = n->strikes = 0;
         n->my_alias    = alloc_alias();   // assign our local alias for this neighbour
     }
     n->q_rx = ewma_quality(n->q_rx, q);
@@ -84,6 +85,7 @@ bool NeighborTable::note_report(node_id_t id, bool named) {
     Neighbor* n = find(id);
     if (!n) return false;
     if (named) {
+        if (n->distrust) n->distrust--;
         if (n->reported) { n->gap_prev = n->gap_last; n->gap_last = (uint8_t)(n->unreported + 1); }
         n->reported   = true;
         n->unreported = 0;
@@ -94,6 +96,22 @@ bool NeighborTable::note_report(node_id_t id, bool named) {
     if (n->q_tx < 0.0f || n->unreported <= 2 * period + 1) return false;
     n->q_tx = -1.0f;
     return true;
+}
+
+bool NeighborTable::failed(node_id_t id) {
+    Neighbor* n = find(id);
+    if (!n || n->distrust) return false;     // several frames given up at once count once
+    if (n->strikes < 3) n->strikes++;
+    n->distrust = (uint8_t)(1u << n->strikes);   // 2, 4, 8 beacons
+    return true;
+}
+
+bool NeighborTable::answered(node_id_t id) {
+    Neighbor* n = find(id);
+    if (!n) return false;
+    const bool was = n->distrust != 0;
+    n->distrust = n->strikes = 0;
+    return was;
 }
 
 void NeighborTable::set_their_alias(node_id_t id, link_addr_t alias) {
@@ -141,7 +159,8 @@ float NeighborTable::tx_cost(node_id_t id) const {
     const Neighbor* n = find(id);
     // Unknown q_tx -> assume the worst usable quality so a not-yet-confirmed
     // reverse link is expensive but still routable (asymmetric links are used).
-    float q = (n && n->q_tx > 0.0f) ? n->q_tx : Q_MIN;
+    // The same for one that has just stopped answering.
+    float q = (n && n->q_tx > 0.0f && !n->distrust) ? n->q_tx : Q_MIN;
     if (q < Q_MIN) q = Q_MIN;
     return 1.0f / q;
 }

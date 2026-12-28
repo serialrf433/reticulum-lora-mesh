@@ -17,9 +17,9 @@ numbers here (+10%) to arm the check for that board.
 
 | env | flash budget (bytes) | RAM budget (bytes) | baseline flash | baseline RAM | baseline version |
 |---|---|---|---|---|---|
-| `rak-4631-nrf52840` | 344064 | 86016 | 290084 | 67020 | v0.15.0 |
-| `seeed-xiaowio-nrf52840` | 345088 | 87040 | 290556 | 67140 | v0.15.0 |
-| `generic-promicro-nrf52840` | 344064 | 87040 | 290244 | 67140 | v0.15.0 |
+| `rak-4631-nrf52840` | 344064 | 90112 | 290084 | 67020 | v0.15.0 |
+| `seeed-xiaowio-nrf52840` | 345088 | 91136 | 290556 | 67140 | v0.15.0 |
+| `generic-promicro-nrf52840` | 344064 | 91136 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
 | `heltec-t114-nrf52840` | 369664 | 93184 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
@@ -137,3 +137,7 @@ Baselines were captured from the `main` CI build of v0.15.0
   (`loader/layout.h`). A slot holds 393216 bytes, which is now the hard limit for the
   application; the budgets above stay well under it. The flashed image also carries the
   1.2 kB loader in front of the application.
+- 2026-12: RAM budgets raised by 4 KiB on three nRF52 boards (`rak-4631-nrf52840` 86016 -> 90112,
+  `seeed-xiaowio-nrf52840` and `generic-promicro-nrf52840` 87040 -> 91136), baselines unchanged.
+  Each of the 64 routes now keeps a spare next hop (about 2 kB), used at once when a neighbour
+  stops answering. The boards use 35 to 37% of chip RAM.

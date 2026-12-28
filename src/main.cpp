@@ -1272,6 +1272,7 @@ static void ev(char e, const uint8_t* f, uint16_t len) {
     r.b4    = (f && len > sizeof(LinkHeader)) ? f[sizeof(LinkHeader)] : 0;
 }
 static uint8_t bench_sar_drop = 0;
+static node_id_t bench_lost = {};      // `linkloss <hexid>`: nothing passes to or from this neighbour
 #else
 static inline void ev(char, const uint8_t*, uint16_t) {}
 #endif
@@ -1438,6 +1439,9 @@ static void tx_unicast(uint8_t* frame, uint16_t len, node_id_t next_hop, bool wa
         uint8_t seq = arq.next_seq();
         link.link_seq = seq;
         link.flags   |= LINK_FLAG_ACK_REQ;
+#ifdef AGN_EVLOG
+        if (!bench_lost.is_zero() && next_hop == bench_lost) link.next_hop ^= 0x80;   // an alias it does not own
+#endif
         memcpy(frame, &link, sizeof(link));
         uint32_t rto = arq_timeout_ms(len);                // before the push: backlog ahead of it
         txq_push(frame, len);
@@ -1615,6 +1619,22 @@ static void forward_frame(const uint8_t* buf, uint16_t len, node_id_t next, uint
     txq_next_fast = true;
     tx_unicast(frame, len, next);            // each hop runs its own ARQ
     txq_next_fast = false;
+}
+
+// A neighbour left a frame unanswered through every retry. Stop trusting that link, and when
+// another neighbour offers a way to the destination, send the frame once more by that one.
+static uint32_t diag_rerouted = 0;
+static void arq_failed(void* /*ctx*/, node_id_t via, const uint8_t* f, uint16_t len) {
+    if (!router) return;
+    ev('F', f, len);
+    router->link_failed(via);
+    NetHeader net;
+    if (len < HEADER_BYTES) return;
+    memcpy(&net, f + sizeof(LinkHeader), sizeof(net));
+    node_id_t next = router->next_hop(net.dst);
+    if (next.is_zero() || next == via || router->link_addr_for(next) == LINK_ADDR_NONE) return;
+    diag_rerouted++;
+    forward_frame(f, len, next, net.ttl);    // a receiver that did get the first copy drops this one
 }
 
 // --- distributed locator directory (Phase 2) ------------------------------------
@@ -2432,6 +2452,9 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
     // single-hop (src == the actual transmitter), so RSSI/SNR attribute correctly.
     // A forwarded DATA frame's src is the origin, not the relay that just sent it.
     float q = mesh::quality_from_rf(snr, rssi);
+#ifdef AGN_EVLOG
+    if (!bench_lost.is_zero() && type == PKT_BEACON && net.src == bench_lost) return;
+#endif
     if (router && type == PKT_BEACON) {
         mesh::Announce ann;              // cleared to empty by default
         const uint16_t base = HEADER_BYTES + sizeof(BeaconPayload);
@@ -2511,9 +2534,14 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
         }
     }
 
+#ifdef AGN_EVLOG
+    if (!bench_lost.is_zero() && link_from == bench_lost) return;
+#endif
+
     // A link-layer ACK addressed to us: clear the matching pending frame, done.
     if (lh.flags & LINK_FLAG_IS_ACK) {
-        arq.on_ack(lh.link_seq);
+        node_id_t by = {};
+        if (arq.on_ack(lh.link_seq, &by) && router) router->link_answered(by);
         txq_ack_seen(lh.link_seq);
         return;                          // ACKs are hop-local, never forwarded
     }
@@ -3274,8 +3302,8 @@ static void print_info() {
              radio.cad_enabled() ? "on" : "off",
              (unsigned long)radio.cad_busy_count(), (unsigned long)radio.cad_forced_count());
     Serial.println(l);
-    snprintf(l, sizeof(l), "arq acked=%lu dropped=%lu pending=%u rto=%lu-%lums  ackhold=%lums holds=%lu acked=%lu expired=%lu relaywait=%lu overheard=%lu",
-             (unsigned long)arq.acked_count(), (unsigned long)arq.dropped_count(), (unsigned)arq.pending_count(),
+    snprintf(l, sizeof(l), "arq acked=%lu dropped=%lu rerouted=%lu pending=%u rto=%lu-%lums  ackhold=%lums holds=%lu acked=%lu expired=%lu relaywait=%lu overheard=%lu",
+             (unsigned long)arq.acked_count(), (unsigned long)arq.dropped_count(), (unsigned long)diag_rerouted, (unsigned)arq.pending_count(),
              (unsigned long)(lora_airtime_ms(HEADER_BYTES) + txq_ack_hold_ms() + 300),
              (unsigned long)(lora_airtime_ms(255) + txq_ack_hold_ms() + 500),
              (unsigned long)txq_ack_hold_ms(), (unsigned long)txq_holds, (unsigned long)txq_hold_acked,
@@ -3721,6 +3749,10 @@ static void handle_command(char* line) {
             Serial.println(l); Serial.flush();
         }
         evlog_n = 0;
+    } else if (!strcmp(cmd, "linkloss")) {     // linkloss [hexid] — bench: this neighbour is suddenly out of range
+        char* a = strtok(nullptr, " ");
+        bench_lost = a ? parse_id(a) : node_id_t{};
+        Serial.println(a ? "linkloss on" : "linkloss off");
     } else if (!strcmp(cmd, "radiofault")) {   // radiofault irq | radiofault chip — bench: lose an interrupt / reset the chip
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "irq")) radio.test_lose_irq(); else if (a && !strcmp(a, "chip")) radio.test_reset_chip();
@@ -4643,7 +4675,7 @@ static void agn_loop_once() {
 
     // 4) Hop-by-hop ARQ: retransmit unacked frames / give up after the retry limit.
     if ((int32_t)(millis() - next_arq_ms) >= 0) {
-        arq.tick(millis(), arq_resend, nullptr);
+        arq.tick(millis(), arq_resend, nullptr, arq_failed);
         next_arq_ms = millis() + ARQ_TICK_MS;
     }
 
