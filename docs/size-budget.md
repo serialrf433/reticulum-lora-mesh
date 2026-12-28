@@ -22,10 +22,10 @@ numbers here (+10%) to arm the check for that board.
 | `generic-promicro-nrf52840` | 348160 | 91136 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
-| `heltec-t114-nrf52840` | 369664 | 93184 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
+| `heltec-t114-nrf52840` | 369664 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
 | `rak-3401-nrf52840` | 370688 | 93184 | 336524 | 84428 | v0.18.0+ (2026-12-21) |
 | `seeed-t1000e-nrf52840` | TBD | TBD | — | — | — |
-| `heltec-v4-esp32s3` | 753664 | 104448 | 428945 | 68000 | v0.15.0 |
+| `heltec-v4-esp32s3` | 753664 | 108544 | 428945 | 68000 | v0.15.0 |
 | `heltec-v3-esp32s3` | 811008 | 111616 | 736425 | 101260 | v0.18.0+ (2026-12-21) |
 | `seeed-xiaowio-esp32s3` | 720896 | 104448 | 432617 | 68268 | v0.15.0 |
 | `lilygo-tlorav21-esp32` | 912384 | 115712 | 829169 | 105008 | v0.18.0-73 |
@@ -146,3 +146,7 @@ Baselines were captured from the `main` CI build of v0.15.0
   baselines unchanged. Counting a neighbour's missed beacons (0.7 kB) put
   `generic-promicro-nrf52840` 140 bytes over. The boards use 42% of chip flash; the hard limit
   is the 393216-byte loader slot.
+- 2026-12: RAM budgets raised by 4 KiB on `heltec-t114-nrf52840` (93184 -> 97280) and
+  `heltec-v4-esp32s3` (104448 -> 108544), baselines unchanged. Blind frames for one-way hops
+  (`lib/mesh/blind.h`: four waiting frames and a send buffer, about 1.7 kB) put them 1004 and
+  1388 bytes over. Both boards use under 40 % of their RAM.

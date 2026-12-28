@@ -95,6 +95,8 @@ public:
     // A frame addressed to us came from neighbour `id` (any kind, ACKs included).
     void frame_heard(node_id_t id, uint32_t now_ms) { neighbors_.frame_heard(id, now_ms); }
     bool link_answered(node_id_t id);
+    // Is neighbour `id` leaving our frames unanswered at the moment?
+    bool link_distrusted(node_id_t id) const { const Neighbor* n = neighbors_.find(id); return n && n->distrust > 0; }
 
     // --- administrative link blocking (Tier-1 "block a bad link") ---
     // Block the link to neighbour `id`: its beacons are ignored and existing routes

@@ -21,6 +21,7 @@
 #include "link_metric.h"
 #include "announce_codec.h"
 #include "forwarder.h"
+#include "blind.h"
 #include "link_arq.h"
 #include "rf_input.h"
 #include "telemetry.h"
@@ -1432,9 +1433,27 @@ static bool arq_resend(void* /*ctx*/, const uint8_t* frame, uint16_t len) {
 // Send a frame addressed to a specific next hop. If the link header carries a real
 // alias (not broadcast), stamp a link sequence + ACK request and hand it to the ARQ
 // engine for retransmit; broadcast fallback frames go out unreliably.
+static mesh::BlindQueue blind_q;
+static uint32_t blind_sent = 0, blind_carried = 0, blind_repeated = 0, blind_dropped = 0;
 static void tx_unicast(uint8_t* frame, uint16_t len, node_id_t next_hop, bool want_ack = true) {
     LinkHeader link;
     memcpy(&link, frame, sizeof(link));
+    // A hop that cannot be confirmed (no next hop, one that has never named us, or one that
+    // leaves our frames unanswered): send the frame blind, for any node that knows the way.
+    if (router && len >= HEADER_BYTES && mesh::blind_needed(*router, next_hop)) {
+        NetHeader net; memcpy(&net, frame + sizeof(LinkHeader), sizeof(net));
+        if (!(net.dst == NODE_ID_BROADCAST) && net_type_of(net.ver_type) != PKT_ACK) {
+            link.next_hop = LINK_ADDR_BROADCAST;
+            link.prev_hop = mesh::blind_tag(my_id);
+            link.link_seq = mesh::BLIND_BUDGET;
+            link.flags    = LINK_FLAG_BLIND;
+            memcpy(frame, &link, sizeof(link));
+            blind_sent++;
+            ev('B', frame, len);
+            txq_push(frame, len);
+            return;
+        }
+    }
     if (want_ack && link.next_hop != LINK_ADDR_BROADCAST) {
         uint8_t seq = arq.next_seq();
         link.link_seq = seq;
@@ -1632,9 +1651,46 @@ static void arq_failed(void* /*ctx*/, node_id_t via, const uint8_t* f, uint16_t 
     if (len < HEADER_BYTES) return;
     memcpy(&net, f + sizeof(LinkHeader), sizeof(net));
     node_id_t next = router->next_hop(net.dst);
-    if (next.is_zero() || next == via || router->link_addr_for(next) == LINK_ADDR_NONE) return;
-    diag_rerouted++;
-    forward_frame(f, len, next, net.ttl);    // a receiver that did get the first copy drops this one
+    // No other neighbour offers a way: the frame goes out blind (forward_frame sees that the
+    // hop is not to be trusted). A receiver that did get the first copy drops this one.
+    if (!(next.is_zero() || next == via || router->link_addr_for(next) == LINK_ADDR_NONE)) diag_rerouted++;
+    forward_frame(f, len, next, net.ttl);
+}
+
+// A blind frame for somebody else was heard: wait a random moment, then carry it on by our
+// own confirmed route or repeat it blind (blind_tick). Nodes with a route answer first.
+static void blind_heard(const uint8_t* buf, uint16_t len, const NetHeader& net, const LinkHeader& lh) {
+    if (!router || !forwarder || forwarder->has_seen(net.src, net.pkt_id)) return;
+    mesh::BlindPlan p = mesh::blind_plan(*router, net.dst, lh.prev_hop, lh.link_seq, net.ttl);
+    if (p.act == mesh::BlindAct::NONE) { blind_dropped++; return; }
+    uint32_t wait = p.act == mesh::BlindAct::CARRY ? (uint32_t)random(50, 400) : (uint32_t)random(400, 1000);
+    if (blind_q.offer(net.src, net.pkt_id, p.act, buf, len, millis() + wait) == mesh::BlindQueue::FULL) blind_dropped++;
+}
+static void blind_tick() {
+    static uint8_t f[mesh::BLIND_FRAME_MAX];
+    mesh::BlindAct was;
+    uint16_t len = blind_q.due(millis(), f, &was);
+    if (!len || !router || !forwarder) return;
+    LinkHeader lh; NetHeader net;
+    memcpy(&lh, f, sizeof(lh)); memcpy(&net, f + sizeof(LinkHeader), sizeof(net));
+    if (forwarder->has_seen(net.src, net.pkt_id)) return;      // it reached us by a confirmed hop meanwhile
+    mesh::BlindPlan p = mesh::blind_plan(*router, net.dst, lh.prev_hop, lh.link_seq, net.ttl);   // routes may have moved
+    if (p.act == mesh::BlindAct::CARRY) {
+        forwarder->mark_seen(net.src, net.pkt_id);
+        blind_carried++;
+        forward_frame(f, len, p.next_hop, (uint8_t)(net.ttl - 1));
+    } else if (p.act == mesh::BlindAct::REPEAT && blind_q.spend(millis(), lora_airtime_ms(len))) {
+        forwarder->mark_seen(net.src, net.pkt_id);
+        lh.prev_hop = mesh::blind_tag(my_id);
+        lh.link_seq = (uint8_t)(lh.link_seq - 1);
+        net.ttl     = (uint8_t)(net.ttl - 1);
+        memcpy(f, &lh, sizeof(lh)); memcpy(f + sizeof(LinkHeader), &net, sizeof(net));
+        blind_repeated++;
+        ev('B', f, len);
+        txq_push(f, len);
+    } else {
+        blind_dropped++;
+    }
 }
 
 // --- distributed locator directory (Phase 2) ------------------------------------
@@ -2530,6 +2586,8 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
             // whoever is busy sending the ACK, so leave the slot free.
             if (lh.flags & LINK_FLAG_IS_ACK) txq_overheard(200);
             else if (lh.flags & LINK_FLAG_ACK_REQ) txq_overheard(txq_ack_hold_ms());
+            // A packet that waits here to be carried on or repeated is on a confirmed hop already.
+            if (!(lh.flags & LINK_FLAG_IS_ACK) && len >= HEADER_BYTES) blind_q.carried(net.src, net.pkt_id);
             return;
         }
     }
@@ -2538,6 +2596,14 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
     if (!bench_lost.is_zero() && link_from == bench_lost) return;
 #endif
     if (router && !link_from.is_zero()) router->frame_heard(link_from, millis());
+
+    // A blind frame for another node. One for us goes on below like any other frame.
+    if ((lh.flags & LINK_FLAG_BLIND) && lh.next_hop == LINK_ADDR_BROADCAST && len >= HEADER_BYTES &&
+        !(net.dst == NODE_ID_BROADCAST) && !(net.dst == my_id) && !(net.src == my_id) &&
+        (type == PKT_DATA || type == PKT_LOC || type == PKT_TELEM || type == PKT_CONTROL || type == PKT_FW)) {
+        blind_heard(buf, len, net, lh);
+        return;
+    }
 
     // A link-layer ACK addressed to us: clear the matching pending frame, done.
     if (lh.flags & LINK_FLAG_IS_ACK) {
@@ -3309,6 +3375,10 @@ static void print_info() {
              (unsigned long)(lora_airtime_ms(255) + txq_ack_hold_ms() + 500),
              (unsigned long)txq_ack_hold_ms(), (unsigned long)txq_holds, (unsigned long)txq_hold_acked,
              (unsigned long)txq_hold_expired, (unsigned long)txq_relay_waits, (unsigned long)txq_overheard_n);
+    Serial.println(l);
+    snprintf(l, sizeof(l), "blind sent=%lu carried=%lu repeated=%lu stood=%lu dropped=%lu waiting=%u",
+             (unsigned long)blind_sent, (unsigned long)blind_carried, (unsigned long)blind_repeated,
+             (unsigned long)blind_q.stood_down(), (unsigned long)blind_dropped, (unsigned)blind_q.waiting());
     Serial.println(l);
     snprintf(l, sizeof(l), "pwr sleep=%s slept=%lu lowbatt=%u/%umV batt=%umV", pwr_sleep ? "on" : "off",
              (unsigned long)pwr_slept, (unsigned)pwr_cut_mv, (unsigned)pwr_resume_mv, (unsigned)batt_last_mv);
@@ -4677,6 +4747,7 @@ static void agn_loop_once() {
     // 4) Hop-by-hop ARQ: retransmit unacked frames / give up after the retry limit.
     if ((int32_t)(millis() - next_arq_ms) >= 0) {
         arq.tick(millis(), arq_resend, nullptr, arq_failed);
+        blind_tick();
         next_arq_ms = millis() + ARQ_TICK_MS;
     }
 

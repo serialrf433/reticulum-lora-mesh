@@ -53,6 +53,7 @@ enum NetFlags : uint8_t {
 enum LinkFlags : uint8_t {
     LINK_FLAG_ACK_REQ = 1 << 0,  // this hop wants a link-layer ACK
     LINK_FLAG_IS_ACK  = 1 << 1,  // this frame *is* a link-layer ACK
+    LINK_FLAG_BLIND   = 1 << 2,  // sent to everyone in reach, unconfirmed, for a hop that works one way (lib/mesh/blind.h)
 };
 
 #if defined(__GNUC__)
