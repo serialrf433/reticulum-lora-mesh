@@ -9,6 +9,9 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # A change to the desktop app alone builds no firmware and leaves the web flasher as it is:
+    # its version label would move on although the firmware is the same. (Not applied to tags.)
+    paths-ignore: ['app/**', 'test_app/**', '.github/workflows/app.yml']
   pull_request:
   workflow_dispatch:
 
