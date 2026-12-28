@@ -294,6 +294,29 @@ static void test_old_nodes_pass_nothing_on() {
       TEST_ASSERT_TRUE(d.air.message(d.NM, d.NT)); }
 }
 
+// A link that was good and then turns one-way: B stops hearing A, and so stops naming A in
+// its beacons. Once A has noticed, its frames for B go blind at once, not by way of five
+// unanswered tries with the alias B used to know A by. (Seen on the bench, 2026-12-28.)
+static void test_link_that_turns_one_way_goes_blind() {
+    Router A{N(0xA)}, B{N(0xB)};
+    bool b_hears_a = true;
+    Air air; air.nodes = {&A, &B};
+    air.q = [&](node_id_t f, node_id_t) -> float { return (f == N(0xA) && !b_hears_a) ? 0.0f : 0.9f; };
+    air.run(10);
+    TEST_ASSERT_FALSE(blind_needed(A, N(0xB)));
+    b_hears_a = false;
+    air.run(40);                                             // B drops A, then leaves it out of its reports
+    TEST_ASSERT_TRUE_MESSAGE(A.next_hop(N(0xB)) == N(0xB), "A still hears B and keeps the route");
+    TEST_ASSERT_TRUE_MESSAGE(blind_needed(A, N(0xB)), "no alias kept for a neighbour that no longer names us");
+    long lost = air.lost, blind = air.blind_tx;
+    air.packet(N(0xA), N(0xB));                              // B cannot hear it; a third node could
+    TEST_ASSERT_EQUAL_MESSAGE(0, air.lost - lost, "no directed try first");
+    TEST_ASSERT_EQUAL(1, air.blind_tx - blind);
+    b_hears_a = true;                                        // and the link comes back
+    air.run(6);
+    TEST_ASSERT_FALSE(blind_needed(A, N(0xB)));
+}
+
 // A route that only leads back to where the frame was last sent blind is no reason to carry
 // it. M is heard by P alone and hears Z alone. Z hears P, but P does not hear Z, so Z's route
 // to M runs Z -> W -> P and ends in the hop that is not confirmed. Z must repeat, not carry.
@@ -404,6 +427,7 @@ int main(int, char**) {
     RUN_TEST(test_drive_fails_without_blind_frames);
     RUN_TEST(test_node_that_hears_nobody);
     RUN_TEST(test_old_nodes_pass_nothing_on);
+    RUN_TEST(test_link_that_turns_one_way_goes_blind);
     RUN_TEST(test_unconfirmed_route_is_not_carried);
     RUN_TEST(test_healthy_mesh_sends_nothing_blind);
     RUN_TEST(test_one_way_links_in_a_mesh);
