@@ -3403,6 +3403,25 @@ static void print_info() {
     snprintf(dl, sizeof(dl), "radio restarts=%lu lateirq=%lu%s%s", (unsigned long)radio.recover_count(), (unsigned long)radio.late_irq_count(),
              amp ? " amp=" : "", amp ? amp : "");
     Serial.println(dl);
+#if defined(AGN_BOARD_HELTEC_V4_ESP32S3) || defined(AGN_BOARD_HELTEC_V3_ESP32S3)
+    // Why this board last started. The chip keeps it; nothing is stored and nothing goes over the air.
+    { const char* w;
+      switch (esp_reset_reason()) {
+          case ESP_RST_POWERON:  w = "power on"; break;
+          case ESP_RST_SW:       w = "restart by the firmware"; break;   // a command, or the radio gave up
+          case ESP_RST_PANIC:    w = "crash"; break;
+          case ESP_RST_INT_WDT:
+          case ESP_RST_TASK_WDT:
+          case ESP_RST_WDT:      w = "hang (watchdog)"; break;
+          case ESP_RST_BROWNOUT: w = "supply voltage dropped"; break;
+          case ESP_RST_DEEPSLEEP: w = "woke from sleep"; break;
+          case ESP_RST_EXT:      w = "reset button"; break;
+          default:               w = nullptr; break;                    // newer causes, such as a reset over USB
+      }
+      if (w) snprintf(dl, sizeof(dl), "last start: %s", w);
+      else   snprintf(dl, sizeof(dl), "last start: other (%d)", (int)esp_reset_reason());
+      Serial.println(dl); }
+#endif
     Serial.println(agc_line(dl, sizeof(dl)));
 #ifdef AGN_VBAT_PIN
     if (batt_scale > 0.0f) {

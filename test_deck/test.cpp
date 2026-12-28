@@ -274,11 +274,11 @@ static void messages_survive_a_restart() {
 
 static void signal_and_details() {
   Rig r; named(r); r.run(3000);
-  CHECK(r.sees("-58 dBm  1 mesh hop  1 hop"));          // People: Alice
+  CHECK(r.sees("-58 dBm  Hops:RLM 1,RNS 1"));          // People: Alice
   pick(r, "Alice");
-  CHECK(r.sees("-58 dBm  1 mesh hop  1 hop"));
+  CHECK(r.sees("-58 dBm  Hops:RLM 1,RNS 1"));
   r.type("Hi"); r.key(KEY_ENTER); r.run(6000);
-  CHECK(r.sees("18:04  -58 dBm  1 mesh hop  1 hop"));
+  CHECK(r.sees("18:04  -58 dBm  Hops:RLM 1,RNS 1"));
   r.shot("15-signal");
   r.key(KEY_UP); r.key(KEY_ENTER); r.key(KEY_DOWN); r.key(KEY_DOWN);
   CHECK(r.sees("Details") && r.sees("React"));
@@ -430,7 +430,7 @@ static void pictures() {
     CHECK(pics() == 1);
     ui.key(KEY_ENTER); for (int i = 0; i < 200; i++) { fake_ms += 10; ui.loop(); }
     CHECK(hal.canvas.text.find("The view from the ridge") != std::string::npos && hal.canvas.text.find("picture...") == std::string::npos);
-    CHECK(hal.canvas.text.find("-97 dBm  3 mesh hops  1 hop") != std::string::npos);
+    CHECK(hal.canvas.text.find("-97 dBm  Hops:RLM 3,RNS 1") != std::string::npos);
     // many: the oldest make room, by number and by size
     for (int i = 0; i < 30; i++) ui.onMessage(msg(alice, "one more", &pic));
     CHECK(pics() == DECK_PICS);
