@@ -97,7 +97,7 @@ radio defaults are built in (**906.625 MHz, 62.5 kHz, SF7**, US 915 band), so fr
 flashed boards land on the same channel. Retune on the same page if your region needs it.
 
 **4. Power up.** Nodes find each other by beacon, measure link quality in each
-direction, and route automatically. Check from the page's console: `status` lists
+direction, and route automatically. Check from the page's console: `info` lists
 neighbours with live RSSI and SNR.
 
 **5. Use it.**
@@ -127,13 +127,17 @@ Per-board notes, USB under WSL and troubleshooting:
 
 ### Routing
 
-![Four nodes. Every link has a quality figure for each direction. Traffic from A to D goes through B; the return goes through C because B receives D poorly](docs/img/routing.svg)
+![Animation: a packet travels from a phone through a companion node, five repeaters and a second companion node to another phone. Popups explain each decision: the cheapest route is picked and a spare kept; a repeater whose neighbour stops acknowledging switches to its spare; at a hop that works one way only the frame is sent blind, and a repeater with a confirmed route carries it on. The delivery receipt then travels back by a different path, over a link that only works in that direction](docs/img/routing.svg)
 
 Every node measures how well it hears each neighbour and learns from the neighbour's
 beacons how well it is heard. Those two figures are kept apart. Routes are distance
 vector (Babel style), computed for each direction on its own, so the way out and the
-way back may use different relays. Beacons are signed, and a node id is the hash of the
-node's public key, so a node cannot claim another's address.
+way back may use different relays. A hop costs 1 divided by how well the next node hears
+us, and a hop that is not confirmed costs 50; the route with the lowest total is used and
+the next best is kept as a spare. When a neighbour leaves a frame unacknowledged through
+every retry, the node stops trusting that link and sends by the spare at once. Beacons
+are signed, and a node id is the hash of the node's public key, so a node cannot claim
+another's address.
 
 ### Frames
 
@@ -181,7 +185,7 @@ These settings favour range over speed. A wider bandwidth is faster and reaches 
 
 ### How large a mesh
 
-The largest mesh tried so far is five nodes on a bench. The limits below come from the
+The largest mesh tried so far is eight nodes, some on a bench and some outdoors. The limits below come from the
 firmware's table sizes and from airtime arithmetic, not from a large deployment.
 
 | Limit | Value | Set by |
@@ -200,7 +204,7 @@ Airtime is the limit that arrives first. Every node sends a signed beacon about 
 40 s at the default settings, and a full beacon is about 0.8 s on air, so each node
 within earshot can take up to 2 % of the channel before any traffic. Twenty nodes that
 all hear each other would spend up to 40 % of the airtime on beacons. A beacon also
-carries only about three routes, so a large routing table takes many beacon periods to
+carries only about two routes, so a large routing table takes many beacon periods to
 spread, and the mesh reacts to changes more slowly as it grows. A mesh spread out over
 distance, where each node hears only a few others, gets much closer to the table limits
 than one where every node hears every other.
@@ -235,7 +239,7 @@ boards. One Pro Micro has run as an unattended mast-top repeater since v0.18.0.
 
 | Capability | Where |
 |---|---|
-| Non-blocking SX1262 / LR1110 transport | `radio_hal.*` |
+| Non-blocking SX1262 / LR1110 / SX1276 transport | `radio_hal.*` |
 | Neighbour discovery, link quality per direction | `lib/mesh` |
 | Distance-vector routing, announces carried on signed beacons | `router.*`, `announce_codec.*` |
 | Multi-hop forwarding with per-hop ACK and retry | `forwarder.*`, `link_arq.*` |
@@ -247,7 +251,7 @@ boards. One Pro Micro has run as an unattended mast-top repeater since v0.18.0.
 | Web dashboard: map, telemetry, node settings, configure, flash | `controller/` (`rlmctl`) |
 
 The routing, codec, relay, ARQ and fragmentation logic is **portable C++ in `lib/mesh`**
-with no Arduino dependency. It is unit-tested on the host (**179 cases,
+with no Arduino dependency. It is unit-tested on the host (**309 cases,
 `pio test -e native`**), fuzzed in CI (`fuzz/`), and compiled unchanged for the boards.
 Flash and RAM use are held to a budget per board ([`docs/size-budget.md`](docs/size-budget.md)).
 The controller is **Go** (`controller/`, standard library only) with its own tests.
@@ -258,11 +262,11 @@ sleeping repeater, a per-host airtime budget, firmware update over more than one
 ## Layout
 
 ```
-platformio.ini            envs: rak-4631-nrf52840 · seeed-xiaowio-nrf52840 · generic-promicro-nrf52840 · seeed-t1000e-nrf52840 · seeed-wiotrackerl1-nrf52840 · seeed-solar-nrf52840 · heltec-t114-nrf52840 · rak-3401-nrf52840 · heltec-v3-esp32s3 · heltec-v4-esp32s3 · seeed-xiaowio-esp32s3 · lilygo-tlorav21-esp32 · why-2025badge-esp32c6 · native
+platformio.ini            envs: rak-4631-nrf52840 · seeed-xiaowio-nrf52840 · generic-promicro-nrf52840 · seeed-t1000e-nrf52840 · seeed-wiotrackerl1-nrf52840 · seeed-solar-nrf52840 · heltec-t114-nrf52840 · rak-3401-nrf52840 · heltec-v3-esp32s3 · heltec-v4-esp32s3 · seeed-xiaowio-esp32s3 · lilygo-tlorav21-esp32 · lilygo-tdeck-esp32s3 · why-2025badge-esp32c6 · native
 boards/ · variants/       board definitions and vendored pin maps
 include/board_config.h    per-board radio wiring and the default radio settings
 include/packet.h          on-air frame format (link + network headers)
-radio_hal.*               non-blocking SX1262 / LR1110 transport
+radio_hal.*               non-blocking SX1262 / LR1110 / SX1276 transport
 lib/mesh/                 PORTABLE core (no Arduino; builds for the boards and the host):
     link_metric · neighbor_table · routing_table · router      link quality, per-direction routing
     announce_codec · forwarder · link_arq · sar · sar_out      wire codec, relay, ARQ, fragments
@@ -283,7 +287,7 @@ docs/                     hardware-bringup · reticulum · remote-config · idle
 PlatformIO (`nordicnrf52` + Adafruit nRF52 core + RadioLib 7.x; host `g++` for tests):
 
 ```bash
-pio test -e native               # 202 host unit tests for lib/mesh (no hardware)
+pio test -e native               # 309 host unit tests for lib/mesh (no hardware)
 node test_web/run.mjs            # the web page in a real browser, against a simulated mesh (Node 22+, Chrome)
 pio run  -e rak-4631-nrf52840             # RAK4631
 pio run  -e seeed-xiaowio-nrf52840        # Seeed XIAO nRF52840 + Wio-SX1262
@@ -362,7 +366,7 @@ behind it.
 | Remote management | by cable, with `rnodeconf` | **signed commands over LoRa**: settings, power, retune, restart |
 | Firmware update | by cable | by cable, or **over LoRa** (nRF52 boards) |
 | On the air with stock RNodes | yes | **no**: every radio in the network runs this firmware |
-| Boards | many, including displays and ESP32 Bluetooth | fourteen, listed above; a status screen on the T-LoRa, the Wio Tracker L1, the Heltec V3 and V4 and the T114 |
+| Boards | many, including displays and ESP32 Bluetooth | fourteen, listed above; a status screen on the T-LoRa, the Wio Tracker L1, the Heltec V3 and V4 and the T114, and a messenger on the T-Deck |
 
 What you give up: the host cannot change the frequency or bandwidth, the network cannot
 mix with stock RNodes, and fewer boards are supported. The two have not been measured
@@ -410,9 +414,8 @@ A repeater has no host and is meant to be left alone on a mast.
 - **Flash wear.** Settings are written only when they change. The one routine write is
   the replay counter, once for each signed command the node accepts.
 
-**Firmware update over LoRa** exists for the nRF52 boards (Pro Micro, RAK4631, XIAO nRF52,
-T1000-E), which are built with the update loader. Only the Pro Micro has been tried on
-hardware. A node flashed before the loader layout needs one cable flash first. The
+**Firmware update over LoRa** exists for all eight nRF52 boards, which are built with the
+update loader. Only the Pro Micro has been tried on hardware. A node flashed before the loader layout needs one cable flash first. The
 ESP32 boards cannot receive an update, but relay one and can send one. A node on USB sends the image
 through the mesh: from the web page (*Remote nodes*), or unattended with `rlmctl fwsend`
 or the `rlmctl` dashboard:
@@ -430,8 +433,8 @@ or the `rlmctl` dashboard:
 Measured on the bench, one hop at the default radio settings: a 329 kB image in 36
 minutes (154 bytes a second), no chunk sent twice, then swap, trial and confirmation.
 A transfer fills the channel while it runs. Not tried yet: more than one hop, a sleeping
-target. All
-nodes must still run the same version.
+target. Versions from 0.19.0 on work together over LoRa, so nodes can be updated one at a
+time.
 
 ## Desktop app
 
