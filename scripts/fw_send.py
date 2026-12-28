@@ -64,7 +64,9 @@ def main():
             for r in lines(3):
                 if r == "ok %d" % idx: return
                 if r == "busy": break
-            time.sleep(0.05)
+            # Not faster than the node reads: a node with a slow loop (a screen) loses part of
+            # a backlog, and two halves of repeated lines can join into one of the right length.
+            time.sleep(0.3)
 
     print("image %d bytes, %d chunks, blake2b-224 %s" % (len(img), total, digest.hex()))
     s.write((signed_set(sk, tgt, 8, struct.pack("<I", len(img)) + digest, a.counter) + "\n").encode())

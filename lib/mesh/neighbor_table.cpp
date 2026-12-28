@@ -117,6 +117,9 @@ bool NeighborTable::note_report(node_id_t id, bool named, uint32_t now_ms) {
     const uint16_t period = n->gap_last > n->gap_prev ? n->gap_last : n->gap_prev;
     if (n->q_tx < 0.0f || n->unreported <= 2 * period + 1) return false;
     n->q_tx = -1.0f;
+    // The alias it knew us by went with its record of us. Kept, it would be used to address
+    // frames that nobody there takes; without it they go out blind (blind.h).
+    n->their_alias = ALIAS_NONE;
     return true;
 }
 

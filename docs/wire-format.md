@@ -18,6 +18,21 @@ executable form; the same canonical bytes seed the fuzzers (`fuzz/corpus/`).
 
 All multi-byte fields are little-endian. Structs are packed (`sizeof == on-air`).
 
+### LinkHeader (`include/packet.h`)
+
+| field | bytes | notes |
+|---|---|---|
+| `prev_hop` | 1 | the sender's alias for this link; in a blind frame, a one-byte tag of the sender |
+| `next_hop` | 1 | the receiver's alias for this link, `0xFF` = everyone in reach |
+| `link_seq` | 1 | sequence for the hop's acknowledgement; in a blind frame, blind sends left |
+| `flags` | 1 | bit 0 `ACK_REQ`, bit 1 `IS_ACK`, bit 2 `BLIND` |
+
+A **blind frame** (`BLIND` set, `next_hop = 0xFF`, a unicast `dst`) is for a hop that works
+one way only: it asks for no acknowledgement, and a node that hears it carries it on by its
+own confirmed route or repeats it while blind sends are left (`lib/mesh/blind.h`). Firmware
+that does not know the flag delivers such a frame when it is the destination and passes
+nothing on.
+
 ### NetHeader (`include/packet.h`)
 
 | field | bytes | notes |

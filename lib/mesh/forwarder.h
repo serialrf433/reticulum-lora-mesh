@@ -58,6 +58,12 @@ public:
     // Originate-side helper: register a packet we're about to send so our own
     // rebroadcast (heard back over the air) is recognised as a duplicate.
     void mark_seen(node_id_t src, uint16_t pkt_id);
+    // Has this packet been handled here already? Records nothing.
+    bool has_seen(node_id_t src, uint16_t pkt_id) const {
+        for (uint8_t i = 0; i < SEEN_CACHE_SIZE; i++)
+            if (seen_[i].used && seen_[i].src == src && seen_[i].pkt_id == pkt_id) return true;
+        return false;
+    }
 
 private:
     bool seen_or_insert(node_id_t src, uint16_t pkt_id);

@@ -155,6 +155,16 @@ the whole packet when it is complete. Before a node starts a new exchange it lis
 then waits a short random time, so two nodes that both have something to send rarely
 start together.
 
+**Hops that work one way only.** A hop can only be acknowledged if both ends hear each
+other. Where a node is heard by a neighbour it cannot hear, or a neighbour stops answering
+and no other route is known, the frame goes out *blind*: to everyone in reach, with no
+acknowledgement asked. A node that hears it and has a confirmed route to the destination
+carries it on from there as usual; one without a route repeats it once more. So the way
+out and the way back may use different chains of hops, and delivery is confirmed end to
+end by Reticulum. Where every hop works both ways, no blind frame is sent. Tested in
+simulation and between nodes on a bench, not yet over distance; all nodes around a
+one-way hop need version 0.24.0 or later.
+
 ### Measured
 
 At the default radio settings (62.5 kHz, SF7), on the bench, nodes a few metres apart:
