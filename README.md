@@ -334,10 +334,9 @@ Flash it over the bottom USB-C port, with an antenna on. The C6 needs Arduino co
 board alone builds on pioarduino's platform. Its radio module has a crystal, not a TCXO, and
 is corrected the same way as the T-LoRa's. No battery reading: the badge has no way to measure it.
 
-The browser flasher and the desktop app write all the ESP32 files themselves. By hand, use the one
-file that holds them all: `esptool write-flash 0x0 <board>-full.bin`. Name, key and settings stay;
-phones have to be paired again over Bluetooth.
-(`<board>.bin` alone is the application, for `0x10000`, and does not start by itself.)
+The browser flasher and the desktop app write the ESP32 firmware themselves. By hand, each release
+has one file per ESP32 board: `esptool write-flash 0x0 <board>-full-<version>.bin`. Name, key and
+settings stay; phones have to be paired again over Bluetooth.
 
 The **Heltec V4** is sold with the V3's OLED, with a colour screen or with none. It looks for the
 OLED at start-up and shows the page if one answers. The colour screen is not used yet.
