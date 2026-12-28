@@ -3661,6 +3661,9 @@ static void handle_command(char* line) {
         static uint8_t d[mesh::FWX_CHUNK]; uint8_t m[3 + mesh::FWX_CHUNK];
         node_id_t dst = a ? parse_id(a) : node_id_t{};
         uint16_t n = h ? hex_decode(h, d, sizeof(d)) : 0;
+        // The hex must be the whole argument: a line damaged on its way in (input lost while
+        // the loop was busy, two lines joined) must not go out as a chunk of the right length.
+        if (h && strlen(h) != (size_t)2 * n) n = 0;
         if (dst.is_zero() || !c || !n) { Serial.println("usage: fwsend <node id> <chunk> <hex>"); return; }
         if (txq_count > 0 || arq.pending_count() > 0) { Serial.println("busy"); return; }   // one at a time
         uint16_t idx = (uint16_t)strtoul(c, nullptr, 10);
