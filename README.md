@@ -127,13 +127,17 @@ Per-board notes, USB under WSL and troubleshooting:
 
 ### Routing
 
-![Four nodes. Every link has a quality figure for each direction. Traffic from A to D goes through B; the return goes through C because B receives D poorly](docs/img/routing.svg)
+![Animation: a packet travels from a phone through a companion node, five repeaters and a second companion node to another phone. Popups explain each decision: the cheapest route is picked and a spare kept; a repeater whose neighbour stops acknowledging switches to its spare; at a hop that works one way only the frame is sent blind, and a repeater with a confirmed route carries it on; the reply picks its own path](docs/img/routing.svg)
 
 Every node measures how well it hears each neighbour and learns from the neighbour's
 beacons how well it is heard. Those two figures are kept apart. Routes are distance
 vector (Babel style), computed for each direction on its own, so the way out and the
-way back may use different relays. Beacons are signed, and a node id is the hash of the
-node's public key, so a node cannot claim another's address.
+way back may use different relays. A hop costs 1 divided by how well the next node hears
+us, and a hop that is not confirmed costs 50; the route with the lowest total is used and
+the next best is kept as a spare. When a neighbour leaves a frame unacknowledged through
+every retry, the node stops trusting that link and sends by the spare at once. Beacons
+are signed, and a node id is the hash of the node's public key, so a node cannot claim
+another's address.
 
 ### Frames
 
