@@ -17,9 +17,9 @@ numbers here (+10%) to arm the check for that board.
 
 | env | flash budget (bytes) | RAM budget (bytes) | baseline flash | baseline RAM | baseline version |
 |---|---|---|---|---|---|
-| `rak-4631-nrf52840` | 348160 | 90112 | 290084 | 67020 | v0.15.0 |
-| `seeed-xiaowio-nrf52840` | 349184 | 91136 | 290556 | 67140 | v0.15.0 |
-| `generic-promicro-nrf52840` | 348160 | 91136 | 290244 | 67140 | v0.15.0 |
+| `rak-4631-nrf52840` | 352256 | 90112 | 290084 | 67020 | v0.15.0 |
+| `seeed-xiaowio-nrf52840` | 353280 | 91136 | 290556 | 67140 | v0.15.0 |
+| `generic-promicro-nrf52840` | 352256 | 91136 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
 | `heltec-t114-nrf52840` | 369664 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
@@ -150,3 +150,8 @@ Baselines were captured from the `main` CI build of v0.15.0
   `heltec-v4-esp32s3` (104448 -> 108544), baselines unchanged. Blind frames for one-way hops
   (`lib/mesh/blind.h`: four waiting frames and a send buffer, about 1.7 kB) put them 1004 and
   1388 bytes over. Both boards use under 40 % of their RAM.
+- 2026-12: flash budgets raised by 4 KiB on three nRF52 boards (`rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` 348160 -> 352256, `seeed-xiaowio-nrf52840` 349184 -> 353280),
+  baselines unchanged. Remembering a destination that was just lost, and announcing it as
+  unreachable (1.4 kB), put two of them 768 and 1356 bytes over and left the third 136 bytes.
+  The boards use 43% of chip flash; the hard limit is the 393216-byte loader slot.
