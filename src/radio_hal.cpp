@@ -205,7 +205,7 @@ int16_t RadioHal::configure() {
 #if !defined(AGN_RADIO_LR1110) && !defined(AGN_RADIO_SX1276)
     st = radio_.setCurrentLimit(LORA_CURRENT_LIMIT_MA);   // begin() leaves 60 mA
     if (st != RADIOLIB_ERR_NONE) return st;
-    (void)radio_.setRxBoostedGainMode(true);              // a little more sensitive, for about 1 mA; as MeshCore does
+    (void)radio_.setRxBoostedGainMode(rx_boost_);         // a little more sensitive, for about 1 mA; as MeshCore does
 #endif
 
     // CRC on, explicit header (RadioLib default) — matches the LongFast preset (§3).
@@ -229,7 +229,7 @@ int16_t RadioHal::configure() {
         { LR11x0::MODE_WIFI,  { LOW,  LOW,  LOW,  LOW  } },
         END_OF_MODE_TABLE };
     radio_.setRfSwitchTable(rfsw_pins, rfsw_table);
-    (void)radio_.setRxBoostedGainMode(true);
+    (void)radio_.setRxBoostedGainMode(rx_boost_);
 #elif defined(LORA_TXEN)
     // A TX-enable line drives the antenna switch, not DIO2 (WHY2025 badge, as MeshCore has it).
     radio_.setRfSwitchPins(RADIOLIB_NC, LORA_TXEN);

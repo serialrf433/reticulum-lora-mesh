@@ -65,14 +65,17 @@ and Web Bluetooth need a Chromium browser).
 | Seeed SenseCAP Solar Node P1 / P1-Pro | new, pins checked against MeshCore's: **first report wanted** |
 | Heltec T114 | new, pins checked against MeshCore's: **first report wanted** |
 | RAK WisBlock 3401 + 13302 1 W radio | new, setup copied from MeshCore's: **first report wanted** |
+| BQ Station G2 (B&Q Consulting) | new, never run on a board; setup copied from MeshCore's: **first report wanted** |
 
 Flashed one of these? **[Tell me how it went](https://github.com/thatSFguy/reticulum-lora-mesh/issues/new?template=board_report.yml)**,
 also when it simply worked. I do not own every board, so your report is what moves it up this list.
 
-Two boards have an amplifier behind the radio, and their power setting is what goes **into** it:
+Three boards have an amplifier behind the radio, and their power setting is what goes **into** it:
 
 - **RAK3401:** 22 dBm comes out as about 1 W.
 - **Heltec V4:** 22 dBm comes out as about 28 dBm (0.6 W), and 10 dBm as about 22 dBm.
+- **Station G2:** the amplifier adds about 20 dB. It starts at 7 dBm, about 0.5 W out, and the
+  firmware accepts no more than 19 dBm, the limit of the amplifier.
 
 That is more than many regions allow, above all with a gain antenna, so lower it if you need to.
 
@@ -267,7 +270,7 @@ sleeping repeater, a per-host airtime budget, firmware update over more than one
 ## Layout
 
 ```
-platformio.ini            envs: rak-4631-nrf52840 · seeed-xiaowio-nrf52840 · generic-promicro-nrf52840 · seeed-t1000e-nrf52840 · seeed-wiotrackerl1-nrf52840 · seeed-solar-nrf52840 · heltec-t114-nrf52840 · rak-3401-nrf52840 · heltec-v3-esp32s3 · heltec-v4-esp32s3 · seeed-xiaowio-esp32s3 · lilygo-tlorav21-esp32 · lilygo-tdeck-esp32s3 · why-2025badge-esp32c6 · native
+platformio.ini            envs: rak-4631-nrf52840 · seeed-xiaowio-nrf52840 · generic-promicro-nrf52840 · seeed-t1000e-nrf52840 · seeed-wiotrackerl1-nrf52840 · seeed-solar-nrf52840 · heltec-t114-nrf52840 · rak-3401-nrf52840 · heltec-v3-esp32s3 · heltec-v4-esp32s3 · seeed-xiaowio-esp32s3 · lilygo-tlorav21-esp32 · lilygo-tdeck-esp32s3 · why-2025badge-esp32c6 · bq-stationg2-esp32s3 · native
 boards/ · variants/       board definitions and vendored pin maps
 include/board_config.h    per-board radio wiring and the default radio settings
 include/packet.h          on-air frame format (link + network headers)
@@ -308,6 +311,7 @@ pio run  -e heltec-v4-esp32s3             # Heltec WiFi LoRa 32 V4 (ESP32-S3 + S
 pio run  -e lilygo-tlorav21-esp32         # LilyGo T-LoRa V2.1-1.6 (ESP32 + SX1276, screen)
 pio run  -e lilygo-tdeck-esp32s3          # LilyGo T-Deck / T-Deck Plus, with its messenger (ESP32-S3 + SX1262)
 pio run  -e why-2025badge-esp32c6         # WHY2025 badge (ESP32-C6 + SX1262, after the radio mod)
+pio run  -e bq-stationg2-esp32s3          # BQ Station G2 (ESP32-S3 + SX1262 with its own amplifiers, screen)
 ```
 
 Most boards carry an SX1262, so one firmware covers them. The **T1000-E** carries a
@@ -315,10 +319,16 @@ Semtech **LR1110** (the radio HAL selects RadioLib's LR1110 class with
 `AGN_RADIO_LR1110`). Per-board pins, TCXO voltage, RF switch and power enable live in
 `include/board_config.h`.
 
-The **ESP32-S3 targets** (Heltec V3, Heltec V4, XIAO ESP32-S3) have Bluetooth through NimBLE
+The **ESP32-S3 targets** (Heltec V3, Heltec V4, XIAO ESP32-S3, Station G2) have Bluetooth through NimBLE
 (`include/ble_compat.h`, the same PIN pairing as the nRF52 boards), and keep their settings on the ESP32 LittleFS. The Heltec V4's SX1262 sits
 behind an amplifier that differs between the V4.2 (GC1109) and the V4.3 (KCT8103L). The firmware finds
 out which one it is at start-up; `info` on the console shows it as `amp=`.
+
+**Boosted receive gain.** The SX1262 and LR1110 have a boosted receive mode: a little more sensitive,
+for about 1 mA. It is on, except on the Station G2, whose own low-noise amplifier makes it harmful.
+`rxboost off` on the console turns it off on one node (`on`, or `default` for the board's own), saved
+on the node. Worth a try on a board with an amplifier of its own (Heltec V4, an E22-900M30S module)
+where strong signals or noise are near: `agc` shows the noise the receiver hears before and after.
 
 The **LilyGo T-LoRa V2.1-1.6** is the weakest board here and an exception to the baseline in
 [CONTRIBUTING.md](CONTRIBUTING.md). Its SX1276 sends at 2 to 17 or 20 dBm (default 17). Its

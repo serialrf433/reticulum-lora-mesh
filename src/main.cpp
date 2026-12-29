@@ -337,6 +337,31 @@ static void trim_tick() {
     char l[64]; snprintf(l, sizeof(l), "[rf] crystal correction %ld Hz", (long)saved); Serial.println(l);
 }
 
+// Boosted receive gain, when it was set by hand (`rxboost`). No file: the board's default.
+static const char     RXB_PATH[] = "/agn_rxb.cfg";
+static const uint32_t RXB_MAGIC  = 0x42524741;   // "AGRB"
+struct __attribute__((packed)) RxbStore { uint32_t magic; uint8_t on; };
+static void rxb_load() {
+    RxbStore rec;
+    File f(InternalFS);
+    if (!f.open(RXB_PATH, FILE_O_READ)) return;
+    int n = f.read((void*)&rec, sizeof(rec));
+    f.close();
+    if (n == (int)sizeof(rec) && rec.magic == RXB_MAGIC) radio.set_rx_boost(rec.on != 0);
+}
+static void rxb_save(bool on) {
+    RxbStore want; want.magic = RXB_MAGIC; want.on = on ? 1 : 0;
+    store_save(RXB_PATH, &want, sizeof(want));
+}
+static const char* rxb_line(char* l, size_t cap) {
+#if defined(AGN_RADIO_SX1276)
+    snprintf(l, cap, "rxboost: this radio chip has none");
+#else
+    snprintf(l, cap, "rxboost %s  (this board's default: %s)", radio.rx_boost() ? "on" : "off", LORA_RX_BOOST_DEFAULT ? "on" : "off");
+#endif
+    return l;
+}
+
 static void rf_save(const RadioCfg& c) {
     RfStore want; want.magic = RF_MAGIC; want.cfg = c;
     store_save(RF_PATH, &want, sizeof(want));
@@ -3432,6 +3457,7 @@ static void print_info() {
       Serial.println(dl); }
 #endif
     Serial.println(agc_line(dl, sizeof(dl)));
+    Serial.println(rxb_line(dl, sizeof(dl)));
 #ifdef AGN_VBAT_PIN
     if (batt_scale > 0.0f) {
         snprintf(l, sizeof(l), "batt mv=%u pct=%u", (unsigned)batt_last_mv,
@@ -3973,6 +3999,19 @@ static void handle_command(char* line) {
         if (a && !strcmp(a, "off")) radio.set_agc_reset(false);
         if (a && !strcmp(a, "reset")) { radio.agc_reset_soon(); Serial.println("agc: reset as soon as the radio is idle"); return; }
         char m[80]; Serial.println(agc_line(m, sizeof(m)));
+    } else if (!strcmp(cmd, "rxboost")) {      // rxboost [on|off|default]: the radio chip's boosted receive gain
+        char* a = strtok(nullptr, " ");
+#if !defined(AGN_RADIO_SX1276)
+        const bool on = a && !strcmp(a, "on"), off = a && !strcmp(a, "off"), def = a && !strcmp(a, "default");
+        if (a && !on && !off && !def) { Serial.println("usage: rxboost [on|off|default]"); return; }
+        if (a) {
+            const bool want = def ? LORA_RX_BOOST_DEFAULT != 0 : on;
+            if (def) InternalFS.remove(RXB_PATH); else rxb_save(want);
+            radio.set_rx_boost(want);
+            radio.agc_reset_soon();            // sets the receiver up again, with the new gain
+        }
+#endif
+        char m[80]; Serial.println(rxb_line(m, sizeof(m)));
     } else if (!strcmp(cmd, "cad")) {          // cad [on|off] — CSMA listen-before-talk
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "on"))  radio.set_cad(true);
@@ -4047,6 +4086,7 @@ static void handle_command(char* line) {
         Serial.println("send <id> <msg> | block/unblock <id> | info | sbegin <len> <crc> | sdata <hex> | xfer <id> | dump | tunnel");
         Serial.println("rf [show] | rf <freq|bw|sf|cr|power|sync|preamble> <val> | rf apply | rf revert | rf default");
         Serial.println("agc [on|off|reset]   (receiver reset every 5 min; noise in dBm)");
+        Serial.println("rxboost [on|off|default]   (the radio chip's boosted receive gain; saved)");
         Serial.println("cad [on|off]   (CSMA listen-before-talk; counters in `info`)");
         Serial.println("register <idhex> | resolve <idhex> | dirdump | nbrdump | batt [cal <mV>] | net [beacon <s>|auto] | loc [<cell>|off] | trace [on|off] | status <id> | battdump | kiss [<id>|off] | pub | anndump | ctrlkey [<64hex>|clear] | ctrlsend <hex>");
 #ifdef AGN_BLE
@@ -4543,6 +4583,7 @@ void setup() {
     RadioCfg rfcfg = rf_load();   // persisted PHY, or compile-time defaults on first boot
     rfcfg.power_dbm = radio_real_power(rfcfg.power_dbm);
     trim_load();
+    rxb_load();
     rf_work = rfcfg;              // staging copy starts from what's actually applied
     rf_print(rfcfg, "active");
     int16_t st = radio.begin(on_rx, rfcfg);

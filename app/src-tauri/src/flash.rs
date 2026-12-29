@@ -746,7 +746,7 @@ mod tests {
         for b in ["generic-promicro", "heltec-t114", "rak-3401", "rak-4631", "seeed-solar", "seeed-t1000e", "seeed-wiotrackerl1", "seeed-xiaowio"] {
             parse_dfu(&get(&format!("{b}-nrf52840.dfu.json"))).unwrap_or_else(|e| panic!("{b}: {e}"));
         }
-        for b in ["heltec-v3-esp32s3", "heltec-v4-esp32s3", "lilygo-tlorav21-esp32", "lilygo-tdeck-esp32s3", "seeed-xiaowio-esp32s3", "why-2025badge-esp32c6"] {
+        for b in ["bq-stationg2-esp32s3", "heltec-v3-esp32s3", "heltec-v4-esp32s3", "lilygo-tlorav21-esp32", "lilygo-tdeck-esp32s3", "seeed-xiaowio-esp32s3", "why-2025badge-esp32c6"] {
             let m = parse_manifest(&get(&format!("{b}.manifest.json")), b).unwrap_or_else(|e| panic!("{b}: {e}"));
             let files = m.parts.into_iter().map(|(n, at)| { let d = get(&n); (n, at, d) }).collect();
             esp_plan(files, true).unwrap_or_else(|e| panic!("{b}: {e}"));
