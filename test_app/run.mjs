@@ -197,6 +197,13 @@ const tests = {
     await click('#s-trial .keepnow'); assert.deepEqual(await calls('node_command'), [{ id: NEAR, what: 'confirm', value: 5 }]);
     await emit(trial(-5)); assert.match(await text('#s-trial'), /was not kept/); assert.equal(await ev(`document.querySelectorAll('.keepnow').length`), 0);
   },
+  async 'each direction of a link shows its own signal under its own column'() {
+    const s = withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', nbrs: [F.nbr({ id: OLD, rssi: -47, snr: 12 })] }) });
+    s.nodes[OLD].status = F.status({ id: OLD, nbrs: [F.nbr({ id: NEAR, rssi: -35, snr: 9 })] });
+    await fresh({ snap: s }); await pickNode(NEAR);
+    const cells = await ev(`[...document.querySelectorAll('#dinfo table tbody tr:first-child td')].map(td => td.innerText.replace(/\\s+/g, ' '))`);
+    assert.equal(cells.length, 3); assert.match(cells[1], /-47 dBm · 12 dB/); assert.match(cells[2], /-35 dBm · 9 dB/); assert.doesNotMatch(await text('#dinfo'), /there:|Signal/);
+  },
   async 'a node without a cut-off starts at 3300 / 3600'() {
     await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', settings: F.settings() }) }) }); await pickNode(NEAR);
     assert.deepEqual(await ev(`['s-cut', 's-res'].map(i => document.getElementById(i).value)`), ['3300', '3600']); assert.match(await text('#settings'), /Now: off/);
