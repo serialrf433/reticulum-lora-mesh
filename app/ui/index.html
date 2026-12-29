@@ -551,8 +551,8 @@ function renderDetail() {
     const back = theirView(x.id);
     const oneWay = x.q_tx == null || (back && back.q_tx == null);
     return `<tr><td>${label(x.id)}${oneWay ? '<span class="tag bad">one way</span>' : ''}</td>
-      <td class="n">${quality(x.q_rx)}</td><td class="n">${quality(x.q_tx)}</td>
-      <td class="n">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : '—'}<div class="sub">${back && back.rssi ? `there: ${back.rssi} dBm · ${back.snr} dB` : ''}</div></td></tr>`;
+      <td class="n">${quality(x.q_rx)}<div class="sub">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : ''}</div></td>
+      <td class="n">${quality(x.q_tx)}<div class="sub">${back && back.rssi ? `${back.rssi} dBm · ${back.snr} dB` : ''}</div></td></tr>`;
   }).join('');
   const info = `
     <div class="id muted">${esc(v.id)}</div>
@@ -570,8 +570,8 @@ function renderDetail() {
       <dt>Heard</dt><dd>${heardCell(v)}${!v.is_gateway && gw.running ? ` · <button class="link" id="asknow">ask now</button>` : ''}</dd>
     </dl>
     <h2>Neighbours</h2>
-    ${nb ? `<table><thead><tr><th>Node</th><th>It hears</th><th>Hears it</th><th>Signal</th></tr></thead><tbody>${nb}</tbody></table>
-      <p class="note">"Signal": how this node hears the neighbour; "there": how the neighbour hears it. "Hears it" and "there" come from the neighbour's own report. "One way": one side does not hear the other.</p>`
+    ${nb ? `<table><thead><tr><th>Node</th><th>It hears</th><th>Hears it</th></tr></thead><tbody>${nb}</tbody></table>
+      <p class="note">"It hears": how much this node receives from the neighbour, and how strongly. "Hears it": the same the other way, from the neighbour's own report. "One way": one side does not hear the other.</p>`
       : '<p class="muted">None reported yet.</p>'}`;
   // redrawn when the node reports other settings (a fresh reply after a Set), not while typing
   const key = [v.id, v.is_gateway, v.acl, !!(gw && gw.key_pub), gw && gw.running,
@@ -763,9 +763,9 @@ function renderRead() {
       <dt>Reachable</dt><dd>${n.routes != null ? Math.max(0, n.routes - 1) : '?'} other nodes</dd>
     </dl>
     <details><summary class="note">What it printed</summary><pre>${esc(nodeRead.raw)}</pre></details></div>`;
-  const R = n.nbrs.length ? `<table><thead><tr><th>Node</th><th>It hears</th><th>Hears it</th><th>Signal</th></tr></thead><tbody>
-    ${n.nbrs.map((x) => `<tr><td>${label(x.id)}</td><td class="n">${quality(x.q_rx)}</td><td class="n">${quality(x.q_tx)}</td>
-      <td class="n">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : '—'}</td></tr>`).join('')}</tbody></table>
+  const R = n.nbrs.length ? `<table><thead><tr><th>Node</th><th>It hears</th><th>Hears it</th></tr></thead><tbody>
+    ${n.nbrs.map((x) => `<tr><td>${label(x.id)}</td><td class="n">${quality(x.q_rx)}<div class="sub">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : ''}</div></td>
+      <td class="n">${quality(x.q_tx)}</td></tr>`).join('')}</tbody></table>
     <p class="note">"Hears it" comes from each neighbour's own reports.</p>` : '<p class="muted">None yet. A node needs a minute or two after starting.</p>';
   box.innerHTML = `${L}${flashBtn}${usb ? setupHtml(n) : ''}<h2>Neighbours it hears</h2>${R}`;
   bindFlash(); if (usb) bindSetup(usb);
