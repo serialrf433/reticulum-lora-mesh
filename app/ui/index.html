@@ -592,7 +592,11 @@ function renderDetail() {
   const a = $('#asknow'); if (a) a.onclick = () => invoke('gateway_ask', { id: selected });
   bindMapLine(v);
   // the same prompt beside the power field: the banner above can be scrolled out of sight there
-  const tr = $('#s-trial'); if (tr) tr.innerHTML = v.last && v.last.result === 'provisional' && !v.pending ? outcomeBanner(v) : '';
+  // and, once a power set here holds, the way to save it on the node
+  const tr = $('#s-trial'); if (tr) tr.innerHTML = v.pending ? '' : v.last && v.last.result === 'provisional' ? outcomeBanner(v)
+    : v.power_kept != null ? `<button id="savepower" data-dbm="${v.power_kept}">Save ${v.power_kept} dBm on the node</button>
+      <span class="sub">The node then starts with this power after a restart. Needs firmware newer than 0.24.2; an older node does not answer.</span>` : '';
+  const sp = $('#savepower'); if (sp) sp.onclick = () => send('savepower', +sp.dataset.dbm);
   document.querySelectorAll('#rightbd .keepnow').forEach((k) => k.onclick = () => send('confirm', +k.dataset.dbm));
 }
 
@@ -641,7 +645,7 @@ function settingsHtml(v) {
     <div class="set">
       <span class="lab">Name</span><span class="ins"><input type="text" id="s-name" maxlength="20" value="${esc(s.name || '')}"></span><button data-send="name">Set</button>
       <span class="lab">Transmit power</span><span class="ins"><input type="number" id="s-power" min="-9" max="22" step="1" value="${esc(s.power_dbm ?? '')}" style="width:5.5em"> dBm</span><button data-send="power">Set</button>
-      <span class="hint">Lowering it is on trial for 60 s: keep it, or the node goes back. Power set here holds while this app runs; 6 h after the app last reaches the node, it returns to its saved power.</span>
+      <span class="hint">Lowering it is on trial for 60 s: keep it, or the node goes back. Power set here holds while this app runs; after a restart, or 6 h after the app last reaches the node, it returns to its saved power. To make it last, save it on the node once it is set.</span>
       <span class="hint" id="s-trial"></span>
       <span class="lab">Beacon interval</span><span class="ins"><input type="number" id="s-beacon" min="0" max="600" placeholder="automatic" value="${st.beacon_s ? st.beacon_s : ''}" style="width:7em"> s</span><button data-send="beacon">Set</button>
       <span class="hint">Now: ${esc(bcNow)}. Empty or 0 = automatic; otherwise 5 to 600 s.</span>

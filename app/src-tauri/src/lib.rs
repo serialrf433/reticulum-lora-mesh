@@ -560,6 +560,7 @@ fn node_command(app: tauri::AppHandle, state: State<'_, AppState>, id: String, w
     let (label, shown, build) = match what.as_str() {
         "name" => { let v = s(&value); ("Name", if v.is_empty() { "(none)".into() } else { v.clone() }, Build::Set(sign::SET_NAME, sign::name_value(&v)?)) }
         "power" => { let d = n(&value).ok_or("Power in dBm")? as i32; sign::power(&target, d, 0, ks.key())?; ("Transmit power", format!("{d} dBm"), Build::Power(d)) }
+        "savepower" => { let d = n(&value).ok_or("Power in dBm")? as i32; (gateway::SAVE_POWER, format!("{d} dBm"), Build::Set(sign::SET_POWER, sign::power_value(d)?)) }
         "confirm" => { let d = n(&value).ok_or("Power in dBm")? as i32; ("Keep transmit power", format!("{d} dBm"), Build::Confirm(d)) }
         "beacon" => { let v = n(&value).unwrap_or(0) as u32; ("Beacon interval", if v == 0 { "automatic".into() } else { format!("{v} s") }, Build::Set(sign::SET_BEACON, sign::beacon_value(v)?)) }
         "sleep" => { let on = value.as_bool().unwrap_or(false); ("Sleep between radio events", if on { "on" } else { "off" }.into(), Build::Set(sign::SET_SLEEP, sign::bool_value(on))) }

@@ -22,6 +22,8 @@ pub const SET_LOWBATT: u8 = 6;
 pub const SET_LOC: u8 = 10;
 /// From firmware 0.22.0-4; an older node does not confirm it
 pub const SET_BATTCAL: u8 = 11;
+/// Save the power the node runs at now. From firmware after 0.24.2; an older node does not confirm it
+pub const SET_POWER: u8 = 12;
 /// Firmware update: the manifest (size | blake2b-224) and the install (the hash), `lib/mesh/control.h`
 pub const SET_FW: u8 = 8;
 pub const SET_FWGO: u8 = 9;
@@ -131,6 +133,16 @@ pub fn lowbatt_value(cutoff: u32, resume: u32) -> Result<[u8; 32], String> {
     Ok(v)
 }
 
+/// The power to save on the node, dBm: it must be the power the node runs at.
+pub fn power_value(dbm: i32) -> Result<[u8; 32], String> {
+    if !(POWER_MIN..=POWER_MAX).contains(&dbm) {
+        return Err(format!("Power is {POWER_MIN} to {POWER_MAX} dBm"));
+    }
+    let mut v = [0u8; 32];
+    v[0] = dbm as i8 as u8;
+    Ok(v)
+}
+
 /// What a meter reads on the battery, mV. The node scales its own reading to it.
 pub fn battcal_value(mv: u32) -> Result<[u8; 32], String> {
     if !(2500..=4500).contains(&mv) {
@@ -228,6 +240,9 @@ mod tests {
         assert!(lowbatt_value(3300, 3400).is_err());
         assert_eq!(&battcal_value(3650).unwrap()[..3], &[0x42, 0x0E, 0]);
         assert!(battcal_value(2499).is_err() && battcal_value(4501).is_err());
+        assert_eq!(&power_value(20).unwrap()[..2], &[20, 0]);
+        assert_eq!(power_value(-9).unwrap()[0], 0xF7);
+        assert!(power_value(23).is_err() && power_value(-10).is_err());
         assert!(name_value("012345678901234567890").is_err());
         assert!(parse_id("00000000000000000000000000000000").is_err());
     }
