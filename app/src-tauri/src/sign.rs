@@ -22,7 +22,7 @@ pub const SET_LOWBATT: u8 = 6;
 pub const SET_LOC: u8 = 10;
 /// From firmware 0.22.0-4; an older node does not confirm it
 pub const SET_BATTCAL: u8 = 11;
-/// Save the power the node runs at now. From firmware after 0.24.2; an older node does not confirm it
+/// Save the power the node runs at now. From firmware 0.24.3; an older node does not confirm it
 pub const SET_POWER: u8 = 12;
 /// Firmware update: the manifest (size | blake2b-224) and the install (the hash), `lib/mesh/control.h`
 pub const SET_FW: u8 = 8;

@@ -595,7 +595,7 @@ function renderDetail() {
   // and, once a power set here holds, the way to save it on the node
   const tr = $('#s-trial'); if (tr) tr.innerHTML = v.pending ? '' : v.last && v.last.result === 'provisional' ? outcomeBanner(v)
     : v.power_kept != null ? `<button id="savepower" data-dbm="${v.power_kept}">Save ${v.power_kept} dBm on the node</button>
-      <span class="sub">The node then starts with this power after a restart. Needs firmware newer than 0.24.2; an older node does not answer.</span>` : '';
+      <span class="sub">The node then starts with this power after a restart. Needs firmware 0.24.3 or newer; an older node does not answer.</span>` : '';
   const sp = $('#savepower'); if (sp) sp.onclick = () => send('savepower', +sp.dataset.dbm);
   document.querySelectorAll('#rightbd .keepnow').forEach((k) => k.onclick = () => send('confirm', +k.dataset.dbm));
 }
