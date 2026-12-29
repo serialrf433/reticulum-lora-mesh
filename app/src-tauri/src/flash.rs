@@ -263,10 +263,11 @@ fn open_boot(at: &PortInfo) -> Result<Port, String> {
     Err(why)
 }
 
-pub fn nrf52(port: &PortInfo, d: &Dfu, told: &mut dyn FnMut(&str, u32)) -> Result<(), String> {
-    told("Restarting the board into its bootloader", 0);
-    let before = crate::serial::list_ports()?;
-    // opening at 1200 baud is the request; the port may vanish while it is open
+/// Ask the running firmware for its bootloader: opening the port at 1200 baud is the request.
+/// The board may restart while the port is still being opened. Windows then reports the open as
+/// failed ("A device attached to the system is not functioning"), although the request arrived.
+/// So an error here decides nothing: what the board does next does.
+fn touch(port: &PortInfo) -> Result<(), String> {
     let mut p = serialport::new(&port.name, 1200)
         .timeout(Duration::from_millis(100))
         .dtr_on_open(true)
@@ -274,17 +275,36 @@ pub fn nrf52(port: &PortInfo, d: &Dfu, told: &mut dyn FnMut(&str, u32)) -> Resul
         .map_err(|e| format!("Couldn't open {}: {e}. Is another program using it?", port.name))?;
     std::thread::sleep(Duration::from_millis(120));
     let _ = p.write_data_terminal_ready(false);
-    drop(p);
+    Ok(())
+}
+
+/// After the request: go on to the bootloader, or stop with the reason. A request that failed
+/// counts as made when the board is seen to restart; when it stays, the failure was real.
+fn after_touch(asked: Result<(), String>, gone: bool, found: Result<PortInfo, String>) -> Result<PortInfo, String> {
+    match asked {
+        Err(e) if !gone => Err(e),
+        _ => found,
+    }
+}
+
+pub fn nrf52(port: &PortInfo, d: &Dfu, told: &mut dyn FnMut(&str, u32)) -> Result<(), String> {
+    told("Restarting the board into its bootloader", 0);
+    let before = crate::serial::list_ports()?;
+    let asked = touch(port);
     let mut gone = false;
+    // a board that restarts is gone within a second; one that stays is in its bootloader already
+    let found = locate(port, &before, &mut gone, Duration::from_secs(5));
+    let mut first = Some(after_touch(asked, gone, found)?);
+    // only a bootloader answers the first packet: nothing is written before it has
     let (mut w, s) = reach(
         4,
         d,
-        |n| {
-            if n > 0 {
+        |_| match first.take() {
+            Some(at) => open_boot(&at),
+            None => {
                 told("Waiting for the board's bootloader", 0);
+                open_boot(&locate(port, &before, &mut gone, Duration::from_secs(4))?)
             }
-            // a board that restarts is gone within a second; one that stays is in its bootloader already
-            open_boot(&locate(port, &before, &mut gone, Duration::from_secs(if n == 0 { 5 } else { 4 }))?)
         },
         &mut |t| std::thread::sleep(t),
     )?;
@@ -543,6 +563,20 @@ mod tests {
         let mut b = Boot { deaf_at: (10..99).collect(), ..Default::default() };
         assert!(send_dfu(&mut b, &image(), &mut |_| {}).unwrap_err().contains("stopped answering"));
         assert!(!b.kinds.contains(&STOP), "a part of an image is never started");
+    }
+
+    #[test]
+    fn a_restart_request_that_fails_counts_when_the_board_restarts() {
+        let at = || PortInfo { name: "COM41".into(), usb: "239A:0029".into(), label: String::new(), serial: None, family: Family::Nrf52 };
+        let fail = || Err::<(), String>("Couldn't open COM40: A device attached to the system is not functioning.".to_string());
+        // Windows: the open fails because the board is already restarting
+        assert_eq!(after_touch(fail(), true, Ok(at())).unwrap().name, "COM41");
+        // the board stayed: the port really could not be opened
+        assert!(after_touch(fail(), false, Ok(at())).unwrap_err().contains("COM40"));
+        // it left and did not come back
+        assert!(after_touch(fail(), true, Err("did not show up".into())).unwrap_err().contains("did not show up"));
+        // the request went through and the board stayed: it is in its bootloader already
+        assert_eq!(after_touch(Ok(()), false, Ok(at())).unwrap().name, "COM41");
     }
 
     #[test]

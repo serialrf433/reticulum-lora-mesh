@@ -66,7 +66,7 @@ paused while the app reads it.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| USB | read and gateway tested; installing firmware on an ESP32-S3 tested on a Heltec V4 (from Linux), nRF52 and set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
+| USB | read and gateway tested; installing firmware on an ESP32-S3 tested on a Heltec V4 (from Linux), and on an nRF52 on a Pro Micro (from Windows, with the test tool); set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
 | Bluetooth | pairing and read tested with the test tool; gateway not yet (see below) | not tested; the system asks for the PIN | not built: needs a BlueZ agent for the PIN |
 
 The window has not run on Windows: Smart App Control blocks unsigned programs, and after the
