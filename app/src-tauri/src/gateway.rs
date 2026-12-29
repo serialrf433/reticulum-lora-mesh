@@ -40,6 +40,8 @@ pub const PROVISIONAL_S: u64 = 60;
 pub const POWER_KEEP: u64 = 5 * 3600;
 /// The name of the install command, in `Pending` and `Outcome`
 pub const INSTALL: &str = "Install firmware";
+/// The name of the command that saves a node's running power on the node
+pub const SAVE_POWER: &str = "Save transmit power";
 const INFO_EVERY: Duration = Duration::from_secs(60);
 const DUMP_EVERY: Duration = Duration::from_secs(600);
 /// Boards with a USB serial chip resume RNode mode 30 s after the host last sent anything
@@ -669,6 +671,11 @@ fn finish(v: &mut NodeView, db: &Arc<Mutex<rusqlite::Connection>>, result: &str,
         v.power_kept = p.dbm;
         v.power_sent_ts = Some(t);
     }
+    // saved on the node: it starts with this power, so there is nothing left to keep from here
+    if result == "applied" && p.what == SAVE_POWER {
+        v.power_kept = None;
+        v.power_sent_ts = None;
+    }
     if p.keep && result == "applied" {
         return; // a routine keep-alive: leave the operator's last outcome on show
     }
@@ -827,6 +834,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("timed out: {what}: {:?}", g.snapshot().fw)
+    }
+
+    /// A power saved on the node is no longer kept from here; any other setting leaves it kept
+    #[test]
+    fn a_saved_power_is_not_kept_any_more() {
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let p = |what: &str| Pending { what: what.into(), value: "20 dBm".into(), cmd: crate::sign::CMD_SET, counter: 1, sent_ts: now(), flooded: true, dbm: None, keep: false, db_row: 0 };
+        let mut v = NodeView { id: NODE.into(), power_kept: Some(20), power_sent_ts: Some(9), pending: Some(p("Name")), ..Default::default() };
+        finish(&mut v, &db, "applied", None, false);
+        assert_eq!(v.power_kept, Some(20));
+        v.pending = Some(p(SAVE_POWER));
+        finish(&mut v, &db, "no answer", None, false);
+        assert_eq!(v.power_kept, Some(20), "an older node did not answer: keep on keeping it");
+        v.pending = Some(p(SAVE_POWER));
+        finish(&mut v, &db, "applied", None, false);
+        assert_eq!((v.power_kept, v.power_sent_ts), (None, None));
+        assert_eq!(v.last.unwrap().what, SAVE_POWER);
     }
 
     /// A removed node stays away though the gateway still routes to it, and comes back when asked for

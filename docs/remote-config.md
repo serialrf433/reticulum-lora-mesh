@@ -110,6 +110,7 @@ the node and not acknowledged.
 | 8, 9 | firmware manifest, install | see `lib/mesh/fwxfer.h` | |
 | 10 | location | 4 bytes, a map cell; all zero removes it (3.3) | `loc <cell>\|off` |
 | 11 | battery calibration | u16 mV, what a meter reads on the battery at that moment; the node scales its reading to it. Measure with USB unplugged: USB changes what some boards read. Refused by a board that cannot measure its battery | `batt cal <mV>` |
+| 12 | save the transmit power | i8 dBm: the power the node runs at now. The node saves it, so it survives a restart. Refused for any other value, and while a lowered power is on its 60 s trial: set the power with POWER (and CONFIRM) first, then save it | `rf power <dBm>`, `rf apply` |
 
 Key 7 is signed by the key it replaces. A node given a key nobody holds can only be
 recovered at its USB or BLE console, so `rlmctl` exposes it in the HTTP API only, behind

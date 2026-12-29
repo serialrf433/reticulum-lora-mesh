@@ -2059,6 +2059,14 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
         case mesh::CTRL_SET_BATTCAL:
             ok = batt_calibrate(u0);
             break;
+        case mesh::CTRL_SET_POWER:
+            // Saves the power the node runs at now, so it survives a restart. It names that
+            // power and is refused for any other, and while a lowered power is still on its
+            // 60 s trial: only a power the controller has reached the node at can be saved.
+            if (ctrl_revert_ms || (int8_t)v[0] != radio.config().power_dbm) { ok = false; break; }
+            rf_save(radio.config());
+            ctrl_power_managed = false;          // saved = running: nothing to fall back to
+            break;
         case mesh::CTRL_SET_CTRLKEY: {
             // Signed by the key it replaces. All-zero is refused: it would lock the node
             // to a key nobody holds.

@@ -197,6 +197,14 @@ const tests = {
     await click('#s-trial .keepnow'); assert.deepEqual(await calls('node_command'), [{ id: NEAR, what: 'confirm', value: 5 }]);
     await emit(trial(-5)); assert.match(await text('#s-trial'), /was not kept/); assert.equal(await ev(`document.querySelectorAll('.keepnow').length`), 0);
   },
+  async 'a power set here can be saved on the node'() {
+    await fresh(); await pickNode(NEAR); assert.equal(await ev(`!!document.querySelector('#savepower')`), false);
+    await emit(withNode(NEAR, { power_kept: 20, last: F.outcome({ what: 'Transmit power', value: '20 dBm', result: 'applied', dbm: 20 }) }));
+    assert.match(await text('#s-trial'), /Save 20 dBm on the node/);
+    await click('#savepower'); assert.deepEqual(await calls('node_command'), [{ id: NEAR, what: 'savepower', value: 20 }]);
+    await emit(withNode(NEAR, { power_kept: null, last: F.outcome({ what: 'Save transmit power', value: '20 dBm', result: 'applied' }) }));
+    assert.equal(await ev(`!!document.querySelector('#savepower')`), false); assert.match(await text('#dinfo'), /Save transmit power: 20 dBm — applied/);
+  },
   async 'a node without a cut-off starts at 3300 / 3600'() {
     await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', settings: F.settings() }) }) }); await pickNode(NEAR);
     assert.deepEqual(await ev(`['s-cut', 's-res'].map(i => document.getElementById(i).value)`), ['3300', '3600']); assert.match(await text('#settings'), /Now: off/);

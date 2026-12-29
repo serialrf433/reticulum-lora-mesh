@@ -481,7 +481,9 @@ go run ./cmd/rlmctl -file testdata/session.log -http :8080  # replay a log, no h
   provisional: the node goes back to its old power after 60 s unless it receives a
   CONFIRM, so a setting that cuts the node off undoes itself. A power set this way is not saved:
   the node returns to its own configured power after a restart, or after 6 h without
-  hearing from the controller. For a permanent change use `rf` on the node's console.
+  hearing from the controller. For a permanent change use `rf` on the node's console, or
+  save the power the node runs at with a signed command (SET key 12; the desktop app's
+  "Save on the node").
 - **Dashboard** (`-http :8080`): nodes with power, battery and firmware; a map with link
   quality per direction; node settings; a retune tab; and the same configure and flash
   pages as the web hub. `localhost` is a secure context, so Web Serial and Web Bluetooth
