@@ -2,7 +2,10 @@
 # on main or in a pull request runs it for Linux and Windows. "Run workflow" on GitHub, or
 #   gh workflow run app.yml -f platform=windows
 # builds installers and keeps them as a downloadable artifact of the run. A tag like app-v0.1.0
-# builds all three systems and attaches the installers to a draft release named after it.
+# builds Windows and Linux and attaches the installers to a draft release named after it.
+# macOS is built only when asked for (-f platform=macos): GitHub's macOS machines are scarce and
+# held up a release, and nobody is known to use the app there. Add "macos" to "all" below once
+# someone asks for it.
 name: Desktop app
 
 on:
@@ -38,7 +41,7 @@ jobs:
               "macos": {"name": "macos", "platform": "macos-latest", "args": "--target universal-apple-darwin"},
           }
           want = os.environ["WANT"]
-          groups = {"all": list(all_), "changed": ["linux", "windows"]}
+          groups = {"all": ["linux", "windows"], "changed": ["linux", "windows"]}
           pick = [all_[n] for n in groups.get(want, [want])]
           print("matrix=" + json.dumps({"include": pick}))
           PY
@@ -98,7 +101,7 @@ jobs:
           tauriScript: cargo tauri
           tagName: ${{ github.ref_type == 'tag' && 'app-v__VERSION__' || '' }}
           releaseName: "RLM desktop app v__VERSION__"
-          releaseBody: "Desktop app. Unsigned: on macOS right-click > Open the first time; on Windows choose More info > Run anyway."
+          releaseBody: "Desktop app. Unsigned: on Windows choose More info > Run anyway."
           releaseDraft: true
           args: ${{ matrix.args }}
 
