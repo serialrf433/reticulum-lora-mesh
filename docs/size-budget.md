@@ -28,6 +28,7 @@ numbers here (+10%) to arm the check for that board.
 | `heltec-v4-esp32s3` | 753664 | 108544 | 428945 | 68000 | v0.15.0 |
 | `heltec-v3-esp32s3` | 811008 | 111616 | 736425 | 101260 | v0.18.0+ (2026-12-21) |
 | `seeed-xiaowio-esp32s3` | 720896 | 104448 | 432617 | 68268 | v0.15.0 |
+| `bq-stationg2-esp32s3` | 811008 | 111616 | 733673 | 106140 | v0.24.2+ (2026-12-29) |
 | `lilygo-tlorav21-esp32` | 912384 | 115712 | 829169 | 105008 | v0.18.0-73 |
 | `lilygo-tdeck-esp32s3` | 821248 | 166912 | 746517 | 150872 | v0.21.0+ (2026-12-26) |
 | `why-2025badge-esp32c6` | 963584 | 102400 | 875915 | 92680 | v0.20.0+ (2026-12-24) |
@@ -155,3 +156,5 @@ Baselines were captured from the `main` CI build of v0.15.0
   baselines unchanged. Remembering a destination that was just lost, and announcing it as
   unreachable (1.4 kB), put two of them 768 and 1356 bytes over and left the third 136 bytes.
   The boards use 43% of chip flash; the hard limit is the 393216-byte loader slot.
+- 2026-12: `bq-stationg2-esp32s3` added (B&Q Station G2), with the screen library: 733673 flash,
+  106140 RAM. Budgets as for the Heltec V3.

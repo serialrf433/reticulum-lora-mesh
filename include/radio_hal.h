@@ -175,6 +175,10 @@ public:
     void     set_agc_reset(bool on)  { agc_on_ = on; agc_ms_ = millis(); }
     bool     agc_reset_on() const    { return agc_on_; }
     void     agc_reset_soon()        { agc_want_ = true; }     // as soon as the radio is idle
+    // The chip's boosted receive gain (board_config.h LORA_RX_BOOST_DEFAULT). Takes effect when
+    // the receiver is next set up: at begin(), or at once through agc_reset_soon().
+    void     set_rx_boost(bool on)   { rx_boost_ = on; }
+    bool     rx_boost() const        { return rx_boost_; }
     uint32_t agc_reset_count() const { return agc_count_; }
     uint32_t agc_reset_ms() const    { return agc_took_ms_; }  // how long the last one took
     uint32_t cad_count() const        { return cad_count_; }
@@ -224,6 +228,7 @@ private:
     mesh::NoiseFloor noise_;
     static const uint32_t AGC_RESET_MS = 300000;
     bool     agc_on_ = true, agc_want_ = false;
+    bool     rx_boost_ = LORA_RX_BOOST_DEFAULT != 0;
     uint32_t agc_ms_ = 0, agc_count_ = 0, agc_took_ms_ = 0;
     uint32_t cad_count_ = 0, cad_in_frame_ = 0, cad_in_pre_ = 0, cad_defer_forced_ = 0;
     uint32_t tx_start_ms_ = 0, tx_starts_ = 0;

@@ -22,7 +22,8 @@
     !defined(AGN_BOARD_LILYGO_TLORAV21_ESP32) && !defined(AGN_BOARD_SEEED_WIOTRACKERL1_NRF52840) && \
     !defined(AGN_BOARD_SEEED_SOLAR_NRF52840) && !defined(AGN_BOARD_HELTEC_V3_ESP32S3) && \
     !defined(AGN_BOARD_HELTEC_T114_NRF52840) && !defined(AGN_BOARD_RAK_3401_NRF52840) && \
-    !defined(AGN_BOARD_WHY_2025BADGE_ESP32C6) && !defined(AGN_BOARD_LILYGO_TDECK_ESP32S3)
+    !defined(AGN_BOARD_WHY_2025BADGE_ESP32C6) && !defined(AGN_BOARD_LILYGO_TDECK_ESP32S3) && \
+    !defined(AGN_BOARD_BQ_STATIONG2_ESP32S3)
 #  if defined(ARDUINO) && !defined(AGN_COMPILE_CHECK)
 #    error "No known AGN_BOARD_* for this env: check the -DAGN_BOARD_ flag in platformio.ini"
 #  endif
@@ -206,6 +207,34 @@
 // The board definition's LED is an RGB LED on GPIO 48, which is a microphone clock here.
 #  undef LED_BUILTIN
 
+#elif defined(AGN_BOARD_BQ_STATIONG2_ESP32S3)
+#  define AGN_BOARD_ID mesh::BOARD_BQ_STATIONG2_ESP32S3
+// B&Q Consulting Station G2: ESP32-S3 + SX1262 behind a power amplifier and a low-noise
+// amplifier of its own, 1.3" SH1106 screen. Mains or 12 V powered: no battery sense. Pins, TCXO
+// and limits from MeshCore's station_g2 and Meshtastic's station-g2 variants, which agree.
+//  - Power: the amplifier adds about 20 dB. 19 dBm at the chip is its limit ("max output
+//    without burning out the PA", both projects); 7 dBm, about 0.5 W out, is MeshCore's default.
+//  - Receive gain: the chip's boosted gain is off. After the board's own amplifier it adds
+//    next to nothing and overloads sooner (the maker's notes; MeshCore: "must be OFF").
+#  define LORA_SPI_NSS   11
+#  define LORA_DIO1      48
+#  define LORA_NRST      21
+#  define LORA_BUSY      47
+#  define LORA_SPI_SCK   12
+#  define LORA_SPI_MISO  14
+#  define LORA_SPI_MOSI  13
+#  define LORA_TCXO_VOLTAGE 1.8f
+#  define LORA_MAX_TX_POWER_DBM     19
+#  define LORA_DEFAULT_TX_POWER_DBM 7
+#  define LORA_RX_BOOST_DEFAULT     0
+#  define AGN_SCREEN_SDA 5
+#  define AGN_SCREEN_SCL 6
+#  define AGN_SCREEN_SH1106
+#  define AGN_SCREEN_BUTTON 38          // the user button
+#  define AGN_SCREEN_BUTTON_LOW         // MeshCore reads it active-low
+// The board definition's LED is an RGB LED the Station G2 does not have.
+#  undef LED_BUILTIN
+
 #elif defined(AGN_BOARD_SEEED_XIAOWIO_ESP32S3)
 #  define AGN_BOARD_ID mesh::BOARD_SEEED_XIAOWIO_ESP32S3
 // Seeed XIAO ESP32-S3 + the Wio-SX1262 expansion kit (Meshtastic: "Seeed Xiao ESP32-S3", variant
@@ -357,6 +386,11 @@
 #endif
 #ifndef LORA_DEFAULT_TX_POWER_DBM
 #  define LORA_DEFAULT_TX_POWER_DBM PHY_TX_POWER_DBM
+#endif
+// The radio chip's boosted receive gain: a little more sensitive, for about 1 mA. On unless the
+// board has a low-noise amplifier of its own that makes it harmful. `rxboost` changes it per node.
+#ifndef LORA_RX_BOOST_DEFAULT
+#  define LORA_RX_BOOST_DEFAULT 1
 #endif
 
 // A board with a status screen: a small I2C OLED (AGN_SCREEN_SDA) or a colour ST7789 on SPI.

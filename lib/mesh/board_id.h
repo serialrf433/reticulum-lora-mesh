@@ -27,6 +27,7 @@ enum BoardId : uint8_t {
     BOARD_LILYGO_TLORAV21_ESP32 = 12,
     BOARD_WHY_2025BADGE_ESP32C6 = 13,
     BOARD_LILYGO_TDECK_ESP32S3 = 14,
+    BOARD_BQ_STATIONG2_ESP32S3 = 15,
     BOARD_COUNT
 };
 
@@ -48,6 +49,7 @@ inline const char* board_name(uint8_t id) {
         "lilygo-tlorav21-esp32",
         "why-2025badge-esp32c6",
         "lilygo-tdeck-esp32s3",
+        "bq-stationg2-esp32s3",
     };
     return id < BOARD_COUNT ? NAMES[id] : nullptr;
 }
