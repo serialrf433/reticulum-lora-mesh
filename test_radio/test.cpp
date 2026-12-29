@@ -30,8 +30,12 @@ static const Want WANT[] = {
     { mesh::BOARD_LILYGO_TLORAV21_ESP32,      0.0f, false, NC,  NC },   // SX1276, switches by itself
     { mesh::BOARD_LILYGO_TDECK_ESP32S3,       1.8f, true,  NC,  NC },
     { mesh::BOARD_WHY_2025BADGE_ESP32C6,      0.0f, false, NC,  3  },
+    { mesh::BOARD_BQ_STATIONG2_ESP32S3,       1.8f, true,  NC,  NC },
 };
 
+#if !defined(AGN_RADIO_SX1276)
+static bool want_boost = LORA_RX_BOOST_DEFAULT != 0;   // the board's own, until `rxboost` says otherwise
+#endif
 static void check_setup() {
     const Setup& s = FakeRadio::it->s;
     const Want* w = nullptr;
@@ -51,12 +55,12 @@ static void check_setup() {
     CHECK(is(LR11x0::MODE_RX,    HIGH, LOW,  LOW, HIGH));
     CHECK(is(LR11x0::MODE_TX,    HIGH, HIGH, LOW, HIGH));
     CHECK(is(LR11x0::MODE_TX_HP, LOW,  HIGH, LOW, HIGH));
-    CHECK(s.boosted);
+    CHECK(s.boosted == want_boost);
 #elif defined(AGN_RADIO_SX1276)
     CHECK(s.ma >= 120);           // 20 dBm needs it
 #else
     CHECK(s.ma >= 118 && s.ma <= 140);   // 22 dBm draws 118 mA; 140 is the chip's own limit
-    CHECK(s.boosted);
+    CHECK(s.boosted == want_boost);
 #endif
 #if defined(LORA_SX1262_RX_PATCH)
     CHECK(s.patch & 1);
@@ -98,6 +102,17 @@ static void run(const char* what) {
     CHECK(f.s.power == 10);
     check_setup();
     send_one(r);
+#if !defined(AGN_RADIO_SX1276)
+    // `rxboost`: the other gain from the next time the receiver is set up, and it stays.
+    CHECK(r.rx_boost() == want_boost);
+    want_boost = !want_boost; r.set_rx_boost(want_boost);
+    now_ms += 10; r.agc_reset_soon(); r.poll();
+    check_setup();
+    c.power_dbm = LORA_DEFAULT_TX_POWER_DBM; CHECK(r.apply_config(c) == 0);
+    check_setup();
+    send_one(r);
+    want_boost = LORA_RX_BOOST_DEFAULT != 0;
+#endif
     CHECK(wrong == 0);
 }
 
