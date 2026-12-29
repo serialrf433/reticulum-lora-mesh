@@ -208,7 +208,12 @@ static mesh::RNodeResponder rnode = new_rnode();
 #ifdef AGN_BLE
 // A second RNode session for a host on the BLE UART (Sideband, Columba, rnsd with
 // port = ble://). Its radio is "on" only between the host's handshake and its disconnect.
-static mesh::RNodeResponder rnode_ble = new_rnode();
+static mesh::RNodeResponder new_rnode_ble() {
+    mesh::RNodeResponder r = new_rnode();
+    r.set_keep_on_detect(true);            // Android hosts send DETECT as a keepalive
+    return r;
+}
+static mesh::RNodeResponder rnode_ble = new_rnode_ble();
 #endif
 // `kiss auto`: no pinned destination (kiss_dst stays zero). The node reads each RNS
 // packet's header and routes it itself (lib/mesh/rns_edge.h): unicast to the node a
@@ -977,7 +982,7 @@ static void ble_poll() {
     // KISS (RNode) channel: 0xC0-delimited, shares bf with the HDLC channel, since a host
     // speaks one or the other. Only in KISS mode, so 0xC0 stays free for text otherwise.
     static bool     kin = false, kesc = false;
-    if (!ble_connected) { rnode_ble = new_rnode(); kin = false; inf = false; }
+    if (!ble_connected) { rnode_ble = new_rnode_ble(); kin = false; inf = false; }
     while (bleuart.available()) {
         uint8_t c = (uint8_t)bleuart.read();
         ble_rxb++;

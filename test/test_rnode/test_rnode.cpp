@@ -32,6 +32,25 @@ static void test_detect() {
     TEST_ASSERT_EQUAL_UINT8(0, rep.len);
 }
 
+// Over BLE a DETECT is a keepalive (RNS on Android): answered, and the radio stays on.
+// It does not turn a radio on, and LEAVE and RADIO_STATE 0 still turn it off.
+static void test_keep_on_detect() {
+    RNodeResponder r; RNodeReply rep;
+    r.set_keep_on_detect(true);
+    uint8_t on = 1, off = 0, q = RN_DETECT_REQ;
+    run(r, rep, RN_CMD_DETECT, &q, 1);
+    TEST_ASSERT_EQUAL_UINT8(0, r.state());
+    run(r, rep, RN_CMD_RADIO_STATE, &on, 1);
+    run(r, rep, RN_CMD_DETECT, &q, 1);
+    TEST_ASSERT_EQUAL_UINT8(RN_DETECT_RESP, rep.data[0]);
+    TEST_ASSERT_EQUAL_UINT8(1, r.state());
+    run(r, rep, RN_CMD_RADIO_STATE, &off, 1);
+    TEST_ASSERT_EQUAL_UINT8(0, r.state());
+    run(r, rep, RN_CMD_RADIO_STATE, &on, 1);
+    run(r, rep, 0x0A);
+    TEST_ASSERT_EQUAL_UINT8(0, r.state());
+}
+
 // A detect or a leave ends the previous host session: radio state back to off, so the
 // firmware holds received packets until the new host has finished its handshake.
 static void test_detect_and_leave_reset_radio_state() {
@@ -207,7 +226,7 @@ static void test_hops_taken() {
 
 int main() {
     UNITY_BEGIN();
-    RUN_TEST(test_detect); RUN_TEST(test_detect_and_leave_reset_radio_state); RUN_TEST(test_fw_platform_mcu); RUN_TEST(test_param_echo);
+    RUN_TEST(test_keep_on_detect); RUN_TEST(test_detect); RUN_TEST(test_detect_and_leave_reset_radio_state); RUN_TEST(test_fw_platform_mcu); RUN_TEST(test_param_echo);
     RUN_TEST(test_radio_state); RUN_TEST(test_data_passthrough);
     RUN_TEST(test_unknown_and_ignored); RUN_TEST(test_malformed); RUN_TEST(test_rns_startup_stream);
     RUN_TEST(test_web_client_connect); RUN_TEST(test_signal_frames); RUN_TEST(test_hops_taken);

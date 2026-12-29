@@ -98,6 +98,11 @@ public:
     RNodeResponder(uint8_t platform = RN_PLATFORM_NRF52, uint8_t mcu = RN_MCU_NRF52)
         : platform_(platform), mcu_(mcu) {}
 
+    // Leave the radio on when a DETECT arrives. RNS's Android driver sends DETECT as a keepalive
+    // after 3 s without traffic and never turns the radio on again. For a transport whose
+    // disconnect already ends the session (BLE), so DETECT is not needed to do that.
+    void set_keep_on_detect(bool keep) { keep_on_detect_ = keep; }
+
     void set_battery(uint8_t pct) { battery_ = pct > 100 ? 100 : pct; }   // 0 = empty or not known
 
     // frame[0] = cmd, frame[1..len) = payload (as KissDecoder delivers it).
@@ -114,8 +119,8 @@ public:
         case RN_CMD_DETECT:
             // A detect starts a new host session: the radio is off until the host turns
             // it on again (as on a real RNode), so the caller holds received packets
-            // back until the handshake is over.
-            if (n >= 1 && p[0] == RN_DETECT_REQ) { state_ = 0; put1(reply, RN_DETECT_RESP); }
+            // back until the handshake is over. Not so with set_keep_on_detect().
+            if (n >= 1 && p[0] == RN_DETECT_REQ) { if (!keep_on_detect_) state_ = 0; put1(reply, RN_DETECT_RESP); }
             return HANDLED;
         case RN_CMD_FW_VERSION:
             reply->data[0] = RN_FW_MAJ; reply->data[1] = RN_FW_MIN; reply->len = 2;
@@ -171,6 +176,7 @@ private:
     uint32_t freq_ = 0, bw_ = 0;
     uint16_t st_ = 0, lt_ = 0;
     uint8_t  txp_ = 0, sf_ = 0, cr_ = 0, state_ = 0;
+    bool     keep_on_detect_ = false;
 };
 
 } // namespace mesh
