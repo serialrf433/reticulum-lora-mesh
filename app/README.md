@@ -1,7 +1,7 @@
 # RLM desktop app
 
-A desktop app to set up and look after the nodes of an RLM mesh, for Windows,
-macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the controller in
+A desktop app to set up and look after the nodes of an RLM mesh, for Windows
+and Linux, built with [Tauri 2](https://tauri.app). It will replace the controller in
 `controller/` and the set-up page in `web/`. Work in progress.
 
 ## What it does so far
@@ -122,7 +122,9 @@ Microsoft's C runtime and Windows SDK on first use and accepts their licence.
 
 [`.github/workflows/app.yml`](../.github/workflows/app.yml) builds them on GitHub.
 `gh workflow run app.yml -f platform=windows` (or "Run workflow" on GitHub) keeps the installers
-as an artifact of the run; a tag like `app-v0.1.0` builds all three systems into a draft release.
+as an artifact of the run; a tag like `app-v0.1.0` builds Windows and Linux into a draft release.
+macOS has no installer in the releases: the code builds there (`-f platform=macos`), but it is untested
+and nobody has asked for it. Open an issue if you want one.
 On a Windows computer with Smart App Control on, the .msi built there installs and runs, while a
 program built on another machine is blocked.
 

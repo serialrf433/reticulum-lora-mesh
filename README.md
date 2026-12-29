@@ -442,7 +442,7 @@ time.
 
 ## Desktop app
 
-[`app/`](app/README.md) is an app for Windows, macOS and Linux to set up and look after a mesh. It
+[`app/`](app/README.md) is an app for Windows and Linux to set up and look after a mesh. It
 installs the firmware on a new board over USB and sets its name and role, then watches the whole
 mesh through one node: a list and a map, battery and noise over time, and alerts when a node goes
 silent, runs low or gets noisy. With a controller key it changes settings and updates firmware by
