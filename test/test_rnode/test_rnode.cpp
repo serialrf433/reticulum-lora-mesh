@@ -226,7 +226,7 @@ static void test_hops_taken() {
 
 int main() {
     UNITY_BEGIN();
-    RUN_TEST(test_keep_on_detect); RUN_TEST(test_detect); RUN_TEST(test_detect_and_leave_reset_radio_state); RUN_TEST(test_fw_platform_mcu); RUN_TEST(test_param_echo);
+    RUN_TEST(test_detect); RUN_TEST(test_detect_and_leave_reset_radio_state); RUN_TEST(test_keep_on_detect); RUN_TEST(test_fw_platform_mcu); RUN_TEST(test_param_echo);
     RUN_TEST(test_radio_state); RUN_TEST(test_data_passthrough);
     RUN_TEST(test_unknown_and_ignored); RUN_TEST(test_malformed); RUN_TEST(test_rns_startup_stream);
     RUN_TEST(test_web_client_connect); RUN_TEST(test_signal_frames); RUN_TEST(test_hops_taken);

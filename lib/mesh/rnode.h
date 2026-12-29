@@ -101,6 +101,9 @@ public:
     // Leave the radio on when a DETECT arrives. RNS's Android driver sends DETECT as a keepalive
     // after 3 s without traffic and never turns the radio on again. For a transport whose
     // disconnect already ends the session (BLE), so DETECT is not needed to do that.
+    // The price: a host that starts a second handshake on the same connection without a
+    // RADIO_STATE 0 or a LEAVE first gets packets during it. RNS sends both when it closes
+    // an interface.
     void set_keep_on_detect(bool keep) { keep_on_detect_ = keep; }
 
     void set_battery(uint8_t pct) { battery_ = pct > 100 ? 100 : pct; }   // 0 = empty or not known
@@ -118,8 +121,9 @@ public:
             return n ? DATA : HANDLED;
         case RN_CMD_DETECT:
             // A detect starts a new host session: the radio is off until the host turns
-            // it on again (as on a real RNode), so the caller holds received packets
-            // back until the handshake is over. Not so with set_keep_on_detect().
+            // it on again, so the caller holds received packets back until the handshake
+            // is over. This is ours: a real RNode only answers. It is for a port that
+            // cannot tell when a host has gone (USB). Not so with set_keep_on_detect().
             if (n >= 1 && p[0] == RN_DETECT_REQ) { if (!keep_on_detect_) state_ = 0; put1(reply, RN_DETECT_RESP); }
             return HANDLED;
         case RN_CMD_FW_VERSION:

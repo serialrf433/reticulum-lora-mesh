@@ -84,6 +84,10 @@ into the node, once.
      reader on any inbound packet until its transport is ready, so a packet delivered
      before or during start-up makes it miss the 0.2 s detect window. A detect or leave
      turns the radio state off again; nothing is written while no host holds the port.
+     Over Bluetooth a detect no longer does (PR #33): RNS on Android sends one as a keepalive
+     after 3 s of silence and never turns the radio on again, so the host stopped receiving.
+     There the disconnect ends the session. Over USB an Android host has the same keepalive
+     and is not yet handled.
      An announce that arrives with no host attached is therefore lost to that host until
      the replay cache of item 4 exists.
    - **Leave room for the link ACK** (mesh core, every node): two frames sent back to
