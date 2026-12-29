@@ -4683,7 +4683,10 @@ static void agn_loop_once() {
     //    waiting for the ~10 s beacon cadence.
     static uint32_t next_hb_ms = 0;
     static uint32_t next_batt_ms = 0;
-    if ((int32_t)(millis() - next_batt_ms) >= 0) {   // ~60 s cached battery read
+    // ~60 s cached battery read. Not while the radio transmits: the amplifier pulls the battery
+    // down for that moment (0.8 V seen on a 30 dBm module), and the node would report the dip
+    // as its level, and count it towards the low-battery cut-off. It waits for the frame to end.
+    if ((int32_t)(millis() - next_batt_ms) >= 0 && !radio.busy()) {
         batt_refresh();
         next_batt_ms = millis() + 60000;
         // Three low readings a minute apart, the first of them possibly at boot: a node
