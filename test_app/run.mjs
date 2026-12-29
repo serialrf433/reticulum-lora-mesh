@@ -190,6 +190,13 @@ const tests = {
     const sent = (await calls('node_command')).map(c => [c.id, c.what, c.value]);
     assert.deepEqual(sent, [[NEAR, 'name', 'Hilltop'], [NEAR, 'power', '10'], [NEAR, 'lowbatt', { cutoff: 3200, resume: 3500 }], [NEAR, 'lowbatt', { cutoff: 0, resume: 0 }], [NEAR, 'battcal', 3650]]);
   },
+  async 'a lowered power can be kept from beside the power field'() {
+    const trial = (left) => withNode(NEAR, { last: F.outcome({ what: 'Transmit power', value: '5 dBm', result: 'provisional', dbm: 5, confirm_until: Math.floor(Date.now() / 1000) + left }) });
+    await fresh(); await pickNode(NEAR); assert.equal(await text('#s-trial'), '');
+    await emit(trial(50)); assert.match(await text('#s-trial'), /on trial.*Keep 5 dBm/); assert.match(await text('#dinfo'), /Keep 5 dBm/);
+    await click('#s-trial .keepnow'); assert.deepEqual(await calls('node_command'), [{ id: NEAR, what: 'confirm', value: 5 }]);
+    await emit(trial(-5)); assert.match(await text('#s-trial'), /was not kept/); assert.equal(await ev(`document.querySelectorAll('.keepnow').length`), 0);
+  },
   async 'a node without a cut-off starts at 3300 / 3600'() {
     await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', settings: F.settings() }) }) }); await pickNode(NEAR);
     assert.deepEqual(await ev(`['s-cut', 's-res'].map(i => document.getElementById(i).value)`), ['3300', '3600']); assert.match(await text('#settings'), /Now: off/);
