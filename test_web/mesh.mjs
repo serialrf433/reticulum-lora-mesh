@@ -48,6 +48,14 @@ export class Mesh {
     else if (c === 'ble') { if (a) this.ble = a === 'on'; this.say(`BLE name=RLM-${this.name} id=${GW} advertising=${+this.ble} connected=0 PIN=374097`); }
     else if (c === 'sleep') { if (a) this.sleep = a === 'on'; this.say(this.sleep ? 'sleep on (MCU sleeps between radio events)' : 'sleep off'); }
     else if (c === 'lowbatt') this.say(a && a !== 'off' && (+a < 2800 || +a > 4000) ? 'usage: lowbatt <2800..4000 mV> [<resume mV>] | lowbatt off' : 'lowbatt off  (battery now 0 mV)');
+    else if ((c === 'relay' || c === 'duty' || c === 'rxboost') && this.old) this.say('unknown cmd: ' + c);
+    else if (c === 'relay' || c === 'duty') {
+      if (c === 'relay' && a) this.relay = a === 'on';
+      if (c === 'duty' && a) { if (!(+a >= 1 && +a <= 100)) return this.say('usage: duty [<1-100>]   (the most of the time the node may transmit, percent; 100 = no limit; saved)'); this.duty = +a; }
+      const d = this.duty || 100;
+      this.say(`relay ${this.relay === false ? 'off' : 'on'} refused=0  duty ${d}%${d >= 100 ? ' (no limit)' : ''} waits=0`); }
+    else if (c === 'rxboost') { if (this.noBoost) return this.say('rxboost: this radio chip has none');
+      if (a) this.rxboost = a === 'default' ? true : a === 'on'; this.say(`rxboost ${this.rxboost === false ? 'off' : 'on'}  (this board's default: on)`); }
     else if (c === 'loc') { if (a) this.loc = a; this.say('loc ' + (this.loc || 'off')); }
     else if (c === 'kiss') { if (a === 'auto') { this.kiss = this.kissSaved = true;      // from here on USB text is ignored
         this.say('KISS ON (persisted): USB is now an RNode, RNS packets routed by destination.', 'Exit: KISS cmd 0xFF (runtime), or `kiss off` over BLE console.'); }
@@ -58,7 +66,7 @@ export class Mesh {
     else if (c === 'status') { this.say('status query sent'); if (!n) return; if (n.dropStatus > 0) { n.dropStatus--; return; }
       // the nbr line is what the far node hears: it must not be taken for our own measurement
       this.say(`[loc] ${a} cell=${n.cell || 'none'}`);
-      this.say(`[set] ${a} lowbatt=3250/3550 beacon=auto sleep=1${n.board ? ' board=' + n.board : ''}`);
+      this.say(`[set] ${a} lowbatt=3250/3550 beacon=auto sleep=1${n.board ? ' board=' + n.board : ''}${n.more || ''}`);
       this.say(`[status] ${a} fw=0.18.0-56-gabc up=450min sf=7 pwr=22 batt=4061mV/90% role=repeater ble=0 name=${n.name}`, `  nbr ${SOLAR} q_rx=100 q_tx=100 rssi=-13 snr=12`); }
     else if (c === 'ctrlsend') this.signed(Buffer.from(a, 'hex'));
     else if (c === 'fwquery') { if (!n) return; const f = n.fw, total = Math.ceil(f.size / 192), miss = [];

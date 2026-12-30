@@ -205,6 +205,38 @@ const tests = {
     await click('rem_read'); await until('!remReading && !!remNodes.get(rem_target.value).read', 20000); assert.match(await text('rem_info'), /LocationG22RD5/);
     await click('rem_loc_off'); for (let i = 0; i < 40 && n.cell; i++) await sleep(50); assert.equal(n.cell, '');
   },
+  async 'relay, transmit limit and receive gain: on the set-up page'() {
+    await fresh(); await click('mode-flash'); await click('provConnectUsb');
+    await until(`relay_val.textContent === 'on' && rxb_val.textContent === 'on'`, 9000); assert.equal(await text('duty_val'), 'none');
+    await click('relay_off'); await until(`relay_val.textContent === 'off'`); assert.equal(mesh.relay, false);
+    await until(`provMsg.textContent.includes('passes on nothing for others')`);
+    await ev(`duty_in.value = 25; duty_set.click()`); await until(`duty_val.textContent === '25 % of the time'`); assert.equal(mesh.duty, 25);
+    await ev(`duty_in.value = 0; duty_set.click()`); await until(`provMsg.textContent.includes('1 to 100')`); assert.equal(mesh.duty, 25);
+    await click('rxb_off'); await until(`rxb_val.textContent === 'off'`); assert.equal(mesh.rxboost, false);
+    await click('rxb_def'); await until(`rxb_val.textContent === 'on'`);
+    assert.deepEqual(mesh.lines.filter(l => /^(relay|duty|rxboost) /.test(l)), ['relay off', 'duty 25', 'rxboost off', 'rxboost default']);
+    // firmware before 0.26.0 does not know the commands: the page says so, and shows no value
+    await ev('provDisconnect()'); await until('!provConnected'); mesh.old = true; await click('provConnectUsb');
+    await until(`provName.textContent === 'Bench Node'`); await sleep(5200); assert.equal(await text('relay_val'), '—');
+    await click('relay_on'); await until(`provMsg.textContent.includes('does not have it yet')`);
+    // a radio chip without the boost
+    await ev('provDisconnect()'); await until('!provConnected'); mesh.old = false; mesh.noBoost = true; await click('provConnectUsb');
+    await until(`rxb_val.textContent === 'this radio has none'`, 9000);
+  },
+  async 'relay, transmit limit, receive gain and save power: sent signed to a remote node'() {
+    await fresh(); mesh.nodes[SOLAR].more = ' relay=0 rxboost=1 duty=25'; await connect(); await pick(SOLAR); const n = mesh.nodes[SOLAR], last = () => n.applied.at(-1);
+    await until(`remNodes.get('${SOLAR}').set && remNodes.get('${SOLAR}').set.duty === 25`); assert.equal(await ev('rem_duty.value'), '25');
+    assert.match(await text('rem_info'), /Relay\s*off/); assert.match(await text('rem_info'), /Transmit limit\s*25 % of the time/); assert.match(await text('rem_info'), /Receive gain boost\s*on/);
+    await click('rem_relay_on'); await logHas('applied: relay'); assert.deepEqual([last().key, last().val[0], last().val[1]], [13, 1, 0]);
+    await ev(`rem_duty.value = 50; rem_duty_set.click()`); await logHas('applied: transmit limit'); assert.deepEqual([last().key, last().val[0]], [15, 50]);
+    await click('rem_rxb_def'); await logHas('applied: receive gain boost'); assert.deepEqual([last().key, last().val[0]], [14, 2]);
+    await ev(`rem_pwr.value = -9; rem_pwr_save.click()`); await logHas('applied: save power'); assert.deepEqual([last().key, last().val.readInt8(0), last().val[1]], [12, -9, 0]);
+    const sent = mesh.lines.filter(l => l.startsWith('ctrlsend')).length;
+    await ev(`rem_duty.value = 101; rem_duty_set.click()`); await logHas('1 to 100 %'); assert.equal(mesh.lines.filter(l => l.startsWith('ctrlsend')).length, sent);
+    // a node on older firmware: the details say it does not report them
+    await fresh(); await connect(); await pick(SOLAR);
+    await until(`rem_info.textContent.includes('firmware before v0.26.0')`);
+  },
   async 'bad values are refused before anything is sent'() {
     await fresh(); await connect(); await pick(SOLAR); const sent = () => mesh.lines.filter(l => l.startsWith('ctrlsend')).length;
     await ev(`rem_cut.value = 2000; rem_lb_set.click(); rem_cut.value = 3300; rem_res.value = 3350; rem_lb_set.click(); rem_beacon.value = 2; rem_beacon_set.click()`);

@@ -397,6 +397,31 @@
     </div>
 
     <div class="card">
+      <h3>Relaying and radio limits <span id="ck-opt" class="pill">pending</span></h3>
+      <p class="hint">Needs firmware 0.26.0 or newer. <b>Relay</b>: turn it off on a node that
+        moves, such as one in a car; routes through it would break as it drives away. It still
+        sends and receives its own traffic. <b>Transmit limit</b>: the most of the time the node
+        may transmit, averaged over ten minutes; 100 = no limit. <b>Receive gain boost</b>: the
+        radio chip's more sensitive receive mode, for about 1 mA.</p>
+      <div class="row">
+        <span class="hint" style="margin:0">relay: <b id="relay_val">—</b></span>
+        <button class="act" id="relay_on">Relay on</button>
+        <button class="act" id="relay_off">Relay off</button>
+      </div>
+      <div class="row">
+        <span class="hint" style="margin:0">transmit limit: <b id="duty_val">—</b></span>
+        <label class="hint" style="margin:0"><input id="duty_in" type="number" min="1" max="100" step="1" value="100" style="width:6rem"> % of the time</label>
+        <button class="act" id="duty_set">Set</button>
+      </div>
+      <div class="row">
+        <span class="hint" style="margin:0">receive gain boost: <b id="rxb_val">—</b></span>
+        <button class="act" id="rxb_on">On</button>
+        <button class="act" id="rxb_off">Off</button>
+        <button class="act" id="rxb_def">Board default</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h3>Controller key <span id="ck-key" class="pill">pending</span></h3>
       <p class="hint">The public key whose signed commands this node obeys over LoRa (settings,
         power, retune, firmware). A repeater you cannot reach with a cable needs one. Paste your
@@ -518,9 +543,20 @@
     <div class="row"><span class="lab">TX power</span>
       <input type="range" id="rem_pwr" min="-9" max="22" value="14" style="flex:1;min-width:10rem">
       <span class="mono"><span id="rem_pwr_val">14</span> dBm</span>
-      <button class="act" id="rem_pwr_set">Set</button></div>
+      <button class="act" id="rem_pwr_set">Set</button><button class="act" id="rem_pwr_save">Save on node</button></div>
     <p class="hint">Power set this way is temporary: the node goes back to its own setting after
-      6 hours without a controller command, and at a restart. The other settings are saved.</p>
+      6 hours without a controller command, and at a restart. <b>Save on node</b> makes the power
+      it runs at now its own setting: set it first, then save (firmware 0.24.3 or newer). The
+      other settings are saved.</p>
+    <div class="row"><span class="lab">Relay</span>
+      <button class="act" id="rem_relay_on">On</button><button class="act" id="rem_relay_off">Off</button></div>
+    <div class="row"><span class="lab">Transmit limit</span>
+      <input type="number" id="rem_duty" min="1" max="100" step="1" value="100" style="width:6rem"> <span class="hint" style="margin:0">% of the time, 100 = no limit</span>
+      <button class="act" id="rem_duty_set">Set</button></div>
+    <div class="row"><span class="lab">Receive gain boost</span>
+      <button class="act" id="rem_rxb_on">On</button><button class="act" id="rem_rxb_off">Off</button><button class="act" id="rem_rxb_def">Board default</button></div>
+    <p class="hint">Relay, transmit limit and receive gain boost need firmware 0.26.0 or newer on the
+      node; an older node does not confirm them. Turn relay off on a node that moves.</p>
     <div class="row"><span class="lab">Restart</span><button class="act" id="rem_reboot">Restart node</button></div>
   </div>
 
