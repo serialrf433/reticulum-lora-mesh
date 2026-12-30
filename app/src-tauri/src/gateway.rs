@@ -10,6 +10,9 @@
 //!   time, at least `GAP` apart, each node at most every `EVERY`. Nodes answer at most once per
 //!   30 s whoever asks (firmware rule).
 //!
+//! - `ping <id>`, only when the operator asks for one: a few bytes routed to the node and back,
+//!   each hop adding itself. One at a time for a node, none while firmware is being sent.
+//!
 //! Signed commands go out only when the operator sends one (`send_command`), with one exception:
 //! transmit power set from here is runtime-only on the node, which returns to its saved power when
 //! it has heard no command for 6 h. While the app runs it repeats such a power every `POWER_KEEP`,
@@ -22,7 +25,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::console::{self, Ack, BattReport, Event, Local, NodeInfo, RemoteStatus, Stream};
+use crate::console::{self, Ack, BattReport, Event, Local, NodeInfo, PingHop, RemoteStatus, Stream};
 use crate::db;
 use crate::fwup;
 use crate::serial::Conn;
@@ -44,6 +47,10 @@ pub const POWER_KEEP: u64 = 5 * 3600;
 pub const KEEP_TRIES: u8 = 3;
 /// A status this soon after a power went out may be older than it: not taken as "lost"
 const KEEP_SETTLE: u64 = 120;
+/// The gateway node gives up on a ping after 30 s and says so; past this it has said nothing
+pub const PING_WITHIN: u64 = 45;
+/// Pings the gateway node waits for at a time (PING_PENDING in the firmware)
+const PINGS_AT_ONCE: usize = 4;
 /// The name of the install command, in `Pending` and `Outcome`
 pub const INSTALL: &str = "Install firmware";
 /// The name of the command that saves a node's running power on the node
@@ -89,6 +96,21 @@ pub struct Outcome {
     pub dbm: Option<i32>,
 }
 
+/// A ping sent to a node from the gateway, and what came of it
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct PingView {
+    pub sent_ts: u64,
+    /// "waiting", "answered", "no answer"
+    pub state: String,
+    /// Round trip, ms
+    pub ms: Option<u32>,
+    /// The nodes that received it on the way out, the target last; then on the way back, the gateway last
+    pub out: Vec<PingHop>,
+    pub back: Vec<PingHop>,
+    /// The gateway node itself printed nothing: it may not know the command
+    pub silent: bool,
+}
+
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct NodeView {
     pub id: String,
@@ -121,6 +143,8 @@ pub struct NodeView {
     /// Power set from here (kept alive while the app runs) and when it was last sent
     pub power_kept: Option<i32>,
     pub power_sent_ts: Option<u64>,
+    /// The newest ping sent to it from here
+    pub ping: Option<PingView>,
     /// Times in a row the kept power was sent again because the node reported another one
     #[serde(skip)]
     pub(crate) keep_tries: u8,
@@ -273,6 +297,32 @@ impl Gateway {
     }
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+    /// Send one ping to a node. The answer (or none) lands in its `ping`.
+    pub fn ping(&self, id: &str) -> Result<(), String> {
+        // before `state`: the loop takes the two locks in this order
+        if self.fw.lock().unwrap().as_ref().is_some_and(|t| t.active()) {
+            return Err("A firmware image is being sent: the channel is busy until it is done".into());
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            if !st.running {
+                return Err("The gateway is not connected".into());
+            }
+            let waiting = |v: &NodeView| v.ping.as_ref().is_some_and(|p| p.state == "waiting");
+            if st.nodes.values().filter(|v| waiting(v)).count() >= PINGS_AT_ONCE {
+                return Err("Wait for the earlier pings to end".into());
+            }
+            let v = st.nodes.get_mut(id).ok_or("The gateway does not know this node")?;
+            if v.is_gateway {
+                return Err("This node is the gateway".into());
+            }
+            if waiting(v) {
+                return Err("Wait for the answer to the last ping".into());
+            }
+            v.ping = Some(PingView { sent_ts: now(), state: "waiting".into(), ms: None, out: Vec::new(), back: Vec::new(), silent: false });
+        }
+        self.out.send(Out::Line(format!("ping {id}"))).map_err(|_| "The gateway stopped".to_string())
     }
     /// Ask this node next, still within the airtime budget
     pub fn ask_now(&self, id: &str) {
@@ -584,6 +634,12 @@ fn run(
             let t = now();
             let mut st = state.lock().unwrap();
             for v in st.nodes.values_mut() {
+                if let Some(p) = v.ping.as_mut().filter(|p| p.state == "waiting" && t > p.sent_ts + PING_WITHIN) {
+                    p.state = "no answer".into();
+                    p.silent = true;
+                    let _ = db::add_ping(&db.lock().unwrap(), p.sent_ts, &v.id, p);
+                    changed = true;
+                }
                 if v.pending.as_ref().is_some_and(|p| t > p.sent_ts + ACK_WITHIN) {
                     let flooded = v.pending.as_ref().unwrap().flooded;
                     let note = if flooded {
@@ -780,6 +836,15 @@ fn apply(
             .map(|v| v.id.clone())
     };
     match ev {
+        Event::Ping(p) => {
+            let Some(w) = st.nodes.get_mut(&p.id).and_then(|v| v.ping.as_mut()).filter(|w| w.state == "waiting") else { return false };
+            w.state = if p.ms.is_some() { "answered" } else { "no answer" }.into();
+            w.ms = p.ms;
+            w.out = p.out;
+            w.back = p.back;
+            let _ = db::add_ping(&db.lock().unwrap(), w.sent_ts, &p.id, w);
+            true
+        }
         Event::Status(s) => {
             let _ = db::add_status(&db.lock().unwrap(), ts, "air", &s);
             if asking.as_ref().is_some_and(|(id, _)| *id == s.id) {
@@ -905,6 +970,54 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("timed out: {what}: {:?}", g.snapshot().fw)
+    }
+
+    /// The gateway node's `[ping]` line ends the ping that waits on that node, and is kept
+    #[test]
+    fn a_ping_result_lands_on_the_node_and_in_the_history() {
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let state = Arc::new(Mutex::new(Snapshot { running: true, ..Default::default() }));
+        let waiting = || PingView { sent_ts: 100, state: "waiting".into(), ms: None, out: vec![], back: vec![], silent: false };
+        state.lock().unwrap().nodes.insert(NODE.into(), NodeView { id: NODE.into(), ping: Some(waiting()), ..Default::default() });
+        let hop = |id8: &str, rssi, blind| PingHop { id8: id8.into(), rssi, snr: 4, blind };
+        let answer = console::Ping { id: NODE.into(), seq: 3, ms: Some(1840), out: vec![hop("E30BAA52", -97, true), hop("3B48E8AD", -71, false)], back: vec![hop("8EBA9EF8", -60, false)] };
+        let (mut asking, mut urgent) = (None, Vec::new());
+        // one for a node nothing was sent to changes nothing
+        assert!(!apply(Event::Ping(console::Ping { id: GW.into(), ..answer.clone() }), &db, &state, &mut asking, &mut urgent));
+        assert!(apply(Event::Ping(answer.clone()), &db, &state, &mut asking, &mut urgent));
+        let got = state.lock().unwrap().nodes[NODE].ping.clone().unwrap();
+        assert_eq!((got.state.as_str(), got.ms, got.out.len(), got.back.len()), ("answered", Some(1840), 2, 1));
+        // the same line again (nothing waits any more) is not counted twice
+        assert!(!apply(Event::Ping(answer), &db, &state, &mut asking, &mut urgent));
+        state.lock().unwrap().nodes.get_mut(NODE).unwrap().ping = Some(PingView { sent_ts: 200, ..waiting() });
+        assert!(apply(Event::Ping(console::Ping { id: NODE.into(), seq: 4, ms: None, out: vec![], back: vec![] }), &db, &state, &mut asking, &mut urgent));
+        assert_eq!(state.lock().unwrap().nodes[NODE].ping.as_ref().unwrap().state, "no answer");
+        let kept = db::pings(&db.lock().unwrap(), NODE, 10).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!((kept[0].ts, kept[0].ms), (200, None), "newest first");
+        assert_eq!((kept[1].ts, kept[1].ms, kept[1].out[0].clone(), kept[1].back.len()), (100, Some(1840), hop("E30BAA52", -97, true), 1));
+    }
+
+    /// One ping at a time for a node, none to the gateway itself or to a node it does not know
+    #[test]
+    fn a_ping_is_refused_when_it_cannot_be_sent() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let mut known = BTreeMap::new();
+        known.insert(NODE.to_string(), NodeView { id: NODE.into(), ..Default::default() });
+        known.insert(GW.to_string(), NodeView { id: GW.into(), is_gateway: true, ..Default::default() });
+        let g = start(Box::new(Fake { out: Vec::new(), sent: sent.clone() }), db, known, Arc::new(|_| String::new()), Arc::new(Mutex::new(None)), Arc::new(|_, _, _| None), |_| {});
+        assert!(g.ping("00000000000000000000000000000001").is_err());
+        assert!(g.ping(GW).is_err());
+        g.ping(NODE).unwrap();
+        assert_eq!(g.ping(NODE).unwrap_err(), "Wait for the answer to the last ping");
+        for _ in 0..300 {
+            if sent.lock().unwrap().iter().any(|l| *l == format!("ping {NODE}")) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the ping did not go out: {:?}", sent.lock().unwrap());
     }
 
     /// A power saved on the node is no longer kept from here; any other setting leaves it kept

@@ -28,6 +28,13 @@ and Linux, built with [Tauri 2](https://tauri.app). It will replace the controll
   continued), then the signed install; the node checks the whole image against the hash and
   runs it on trial. About 35 minutes, during which the gateway asks no status questions. A
   node read directly over USB or Bluetooth is shown in a pop-up.
+  "Update several nodes…" does the same for a list of nodes you tick (none is ticked for you):
+  one at a time, the farthest first, each sent, installed and watched through its trial. The
+  first node that fails ends the list.
+- **Ping** (in a node's panel): one small packet to the node and back. Every node that receives
+  it adds itself and the signal it heard it at, so the route shows both ways, with the round
+  trip. One ping a click; results are kept in the history. Needs firmware 0.25.0 or newer on
+  the gateway node, the target and every node between them.
 - **Mobile nodes** are carried around: the map does not ask for their place, shows roughly which node
   they are near, and never estimates others from them, and being silent raises no alert. The T-Deck and T1000-E are mobile unless you
   say otherwise; any node can be marked in its details or in the map's "Not placed" list.
