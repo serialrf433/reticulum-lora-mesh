@@ -42,6 +42,7 @@ enum PacketType : uint8_t {
     PKT_LOC     = 4,  // distributed locator directory (REGISTER flood / QUERY flood / REPLY unicast)
     PKT_TELEM   = 5,  // sparse telemetry (BATT flood / STATUS query flood / STATUS reply unicast)
     PKT_FW      = 6,  // firmware image transfer between nodes (lib/mesh/fwxfer.h), routed unicast
+    PKT_PING    = 7,  // ask a node to answer; each hop adds itself, out and back (lib/mesh/ping.h)
 };
 
 // NetHeader.flags bits.

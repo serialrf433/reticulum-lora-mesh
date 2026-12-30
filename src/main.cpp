@@ -49,6 +49,7 @@
 #include "ble_name.h"
 #include "boot_ids.h"
 #include "fwxfer.h"
+#include "ping.h"
 #ifdef AGN_APP
 #include "builtin_app.h"
 #endif
@@ -1693,6 +1694,15 @@ static void blind_heard(const uint8_t* buf, uint16_t len, const NetHeader& net, 
     if (!router || !forwarder || forwarder->has_seen(net.src, net.pkt_id)) return;
     mesh::BlindPlan p = mesh::blind_plan(*router, net.dst, lh.prev_hop, lh.link_seq, net.ttl);
     if (p.act == mesh::BlindAct::NONE) { blind_dropped++; return; }
+    // A ping lists every node that takes it in, with the signal it arrived at (known only now).
+    uint8_t pf[1 + MAX_PAYLOAD];
+    if (net_type_of(net.ver_type) == PKT_PING && len <= MAX_PAYLOAD) {
+        memcpy(pf, buf, len);
+        uint16_t pl = mesh::ping_add(pf + HEADER_BYTES, (uint16_t)(len - HEADER_BYTES), MAX_PAYLOAD - HEADER_BYTES,
+                                     my_id, rx_sig.rssi, rx_sig.snr, true);
+        if (!pl) return;
+        buf = pf; len = (uint16_t)(HEADER_BYTES + pl);
+    }
     uint32_t wait = p.act == mesh::BlindAct::CARRY ? (uint32_t)random(50, 400) : (uint32_t)random(400, 1000);
     if (blind_q.offer(net.src, net.pkt_id, p.act, buf, len, millis() + wait) == mesh::BlindQueue::FULL) blind_dropped++;
 }
@@ -2473,6 +2483,70 @@ static void on_fw_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, con
 #endif
 }
 
+// Ping (lib/mesh/ping.h): routed unicast. Every node that takes one in adds itself and the
+// signal it heard the frame at, so the node that asked gets the route out and the route back.
+static mesh::PingWait ping_wait;
+static uint32_t ping_got = 0, ping_answered = 0, ping_last_answer_ms = 0;
+__attribute__((noinline)) static void on_ping_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, const LinkHeader& lh) {
+    if (!forwarder || net.dst == NODE_ID_BROADCAST || len > MAX_PAYLOAD) return;
+    uint8_t f[1 + MAX_PAYLOAD];
+    memcpy(f, buf, len);
+    uint8_t* pay = f + HEADER_BYTES;
+    uint16_t plen = mesh::ping_add(pay, (uint16_t)(len - HEADER_BYTES), MAX_PAYLOAD - HEADER_BYTES, my_id,
+                                   rx_sig.rssi, rx_sig.snr, (lh.flags & LINK_FLAG_BLIND) != 0);
+    if (!plen) return;                                   // not a ping message
+    mesh::PacketRef p{ net.src, net.dst, net.pkt_id, net.ttl };
+    mesh::Decision d = forwarder->decide(p);
+    if (d.action == mesh::Action::FORWARD && lh.next_hop != LINK_ADDR_BROADCAST) {
+        forward_frame(f, (uint16_t)(HEADER_BYTES + plen), d.next_hop, d.out_ttl);
+        return;
+    }
+    if (d.action != mesh::Action::DELIVER) return;
+    if (pay[0] == mesh::PING_ASK) {
+        ping_got++;
+        // One answer in a while, whoever asks: bounds the airtime pings can draw from this node.
+        if (ping_answered && (uint32_t)(millis() - ping_last_answer_ms) < mesh::PING_ANSWER_GAP_MS) return;
+        mesh::ping_answer(pay, plen);
+        ping_last_answer_ms = millis(); ping_answered++;
+        send_loc_unicast(net.src, pay, plen, PKT_PING);
+        return;
+    }
+    uint32_t took = 0;
+    uint16_t seq = (uint16_t)(pay[1] | (pay[2] << 8));
+    if (!ping_wait.answered(net.src, seq, millis(), &took)) return;
+    char l[mesh::PING_WAY_TEXT]; char hx[33]; nid_hex(net.src, hx);
+    snprintf(l, sizeof(l), "[ping] %s seq=%u ms=%lu out=", hx, (unsigned)seq, (unsigned long)took);
+    g_con->print(l);
+    mesh::ping_way_text(pay, false, l, sizeof(l));
+    g_con->print(l);
+    g_con->print(" back=");
+    mesh::ping_way_text(pay, true, l, sizeof(l));
+    g_con->println(l);
+}
+// `ping` on the console: without a node, the counters; with one, send a ping to it.
+__attribute__((noinline)) static void ping_command(const char* a) {
+    char l[72];
+    node_id_t t = {};
+    if (a) nid_from_hex(a, t);
+    uint16_t seq = 0;
+    if (!a) snprintf(l, sizeof(l), "ping got=%lu answered=%lu", (unsigned long)ping_got, (unsigned long)ping_answered);
+    else if (t.is_zero() || t == my_id) snprintf(l, sizeof(l), "usage: ping <node id, 32 hex> (another node)");
+    else if (!(seq = ping_wait.sent(t, millis()))) snprintf(l, sizeof(l), "ping: wait, earlier pings are not answered yet");
+    else {
+        uint8_t m[mesh::PING_HEAD];
+        send_loc_unicast(t, m, mesh::ping_build_ask(seq, m, sizeof(m)), PKT_PING);
+        snprintf(l, sizeof(l), "ping seq=%u sent", (unsigned)seq);
+    }
+    g_con->println(l);
+}
+static void ping_tick() {
+    node_id_t to; uint16_t seq;
+    if (!ping_wait.expired(millis(), &to, &seq)) return;
+    char l[72]; char hx[33]; nid_hex(to, hx);
+    snprintf(l, sizeof(l), "[ping] %s seq=%u no answer", hx, (unsigned)seq);
+    g_con->println(l);
+}
+
 static void on_loc_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, const LinkHeader& lh) {
     const uint8_t* pay = buf + HEADER_BYTES;
     uint16_t plen = (uint16_t)(len - HEADER_BYTES);
@@ -2642,7 +2716,7 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
     // A blind frame for another node. One for us goes on below like any other frame.
     if ((lh.flags & LINK_FLAG_BLIND) && lh.next_hop == LINK_ADDR_BROADCAST && len >= HEADER_BYTES &&
         !(net.dst == NODE_ID_BROADCAST) && !(net.dst == my_id) && !(net.src == my_id) &&
-        (type == PKT_DATA || type == PKT_LOC || type == PKT_TELEM || type == PKT_CONTROL || type == PKT_FW)) {
+        (type == PKT_DATA || type == PKT_LOC || type == PKT_TELEM || type == PKT_CONTROL || type == PKT_FW || type == PKT_PING)) {
         blind_heard(buf, len, net, lh);
         return;
     }
@@ -2681,6 +2755,10 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
     }
     if (type == PKT_FW) {
         on_fw_rx(buf, len, net, lh);
+        return;
+    }
+    if (type == PKT_PING) {
+        on_ping_rx(buf, len, net, lh);
         return;
     }
 
@@ -3967,6 +4045,8 @@ static void handle_command(char* line) {
         uint8_t q[17];   // v2 query = [kind:1][target:16]; the old q[8] silently failed to build
         uint16_t n = mesh::telem_build_query(t, q, sizeof(q));
         if (n) { send_loc_flood(q, n, DEFAULT_TTL, PKT_TELEM); Serial.println("status query sent"); }
+    } else if (!strcmp(cmd, "ping")) {         // ping <node id> — the route there and back, hop by hop
+        ping_command(strtok(nullptr, " "));
     } else if (!strcmp(cmd, "battdump")) {     // last-known battery for every node (cached)
         mesh::TelemCache::View v[mesh::TELEM_CACHE_CAP];
         uint16_t n = telem_cache.snapshot(v, mesh::TELEM_CACHE_CAP, millis());
@@ -4099,7 +4179,7 @@ static void handle_command(char* line) {
         Serial.println("agc [on|off|reset]   (receiver reset every 5 min; noise in dBm)");
         Serial.println("rxboost [on|off|default]   (the radio chip's boosted receive gain; saved)");
         Serial.println("cad [on|off]   (CSMA listen-before-talk; counters in `info`)");
-        Serial.println("register <idhex> | resolve <idhex> | dirdump | nbrdump | batt [cal <mV>] | net [beacon <s>|auto] | loc [<cell>|off] | trace [on|off] | status <id> | battdump | kiss [<id>|off] | pub | anndump | ctrlkey [<64hex>|clear] | ctrlsend <hex>");
+        Serial.println("register <idhex> | resolve <idhex> | dirdump | nbrdump | batt [cal <mV>] | net [beacon <s>|auto] | loc [<cell>|off] | trace [on|off] | status <id> | ping [<id>] | battdump | kiss [<id>|off] | pub | anndump | ctrlkey [<64hex>|clear] | ctrlsend <hex>");
 #ifdef AGN_BLE
         Serial.println("ble [on|off|unbond] | blepin [random|<6 digits>] | bletest <size> [count]");
 #endif
@@ -4834,6 +4914,7 @@ static void agn_loop_once() {
     if ((int32_t)(millis() - next_arq_ms) >= 0) {
         arq.tick(millis(), arq_resend, nullptr, arq_failed);
         blind_tick();
+        ping_tick();
         next_arq_ms = millis() + ARQ_TICK_MS;
     }
 

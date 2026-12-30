@@ -44,6 +44,37 @@ nothing on.
 | `src` | 16 | originating node id |
 | `pkt_id` | 2 | dedup + end-to-end ACK correlation |
 
+### Ping (`PKT_PING`, `lib/mesh/ping.h`)
+
+Routed unicast, relayed like any other. It asks a node to answer and collects the route both
+ways. Payload:
+
+| field | bytes | notes |
+|---|---|---|
+| `op` | 1 | 1 = ping, 2 = answer |
+| `seq` | 2 | chosen by the node that asks, returned in the answer |
+| `n_out` | 1 | entries for the way out, at most 16 |
+| `n_back` | 1 | entries for the way back, at most 16; 0 in a ping |
+| entries | 6 each | the way out, then the way back |
+
+An entry is `id[4]` (the first four bytes of the node id), `sig` (bits 0 to 6 = signal as
+-dBm, bit 7 = the frame arrived as a blind frame) and `snr` (whole dB, signed). Every node
+that takes the frame in adds its entry before it passes the frame on, and so does the node
+the frame is for: the target to the way out, the node that asked to the way back. The answer
+is the ping with `op` changed, sent back by the target's own route, so the two ways can differ.
+A node answers one ping in two seconds, whoever asks. Added in v0.25.0; firmware before it
+does not pass `PKT_PING` on, so a ping needs every node on its way to know it.
+
+On the console: `ping <node id>` sends one and prints
+
+```
+[ping] <node id> seq=<n> ms=<round trip> out=<id8>/<dBm>/<snr>[b],… back=…
+[ping] <node id> seq=<n> no answer            (after 30 seconds)
+```
+
+`b` marks a hop that arrived blind. `ping` alone prints how many pings this node has received
+and answered.
+
 ## Protocol version (the major version)
 
 The high nibble of `ver_type` is the protocol **major** version — currently
