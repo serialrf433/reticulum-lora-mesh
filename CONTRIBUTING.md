@@ -72,6 +72,9 @@ board lists of the web flasher and the controller, the size budget, and the list
 they end in the version: `heltec-v4-esp32s3-full-v0.25.0.bin` (`scripts/release_files.sh`). An ESP32
 board has that one file there; its parts are only on the web flasher's page.
 
+`python3 scripts/check_boards.py` lists every place a board is missing from. Run it after
+adding one; the CI runs it too.
+
 The name people see in a list starts with the manufacturer too, as its own word: `Seeed XIAO
 ESP32-S3`, `RAK WisBlock 4631`. Lists are sorted by that name, and no board is preselected.
 
