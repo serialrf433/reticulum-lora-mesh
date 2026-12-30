@@ -8,7 +8,7 @@ const like = (file, struct, defaults) => { const f = fields(file, struct);
     if (odd.length) throw new Error(`fake ${struct} differs from ${file}: ${odd}`); return o; };
   return o => check({ ...defaults, ...o }); };
 const now = () => Math.floor(Date.now() / 1000);
-export const nbr = like('console.rs', 'Neighbor', { id: '', q_rx: 100, q_tx: 95, rssi: -60, snr: 11 });
+export const nbr = like('console.rs', 'Neighbor', { id: '', q_rx: 100, q_tx: 95, rssi: -60, snr: 11, age_s: null });
 export const settings = like('console.rs', 'Settings', { lowbatt: [0, 0], beacon_s: 0, sleep: false });
 export const status = like('console.rs', 'RemoteStatus', { id: '', fw: '0.20.0', up_min: 500, sf: 7, power_dbm: 20, noise_dbm: null, batt_mv: 3900, batt_pct: 70, role: 'repeater', ble: false, name: null, cell: null, settings: null, board: null, nbrs: [] });
 export const pending = like('gateway.rs', 'Pending', { what: 'Name', value: 'x', cmd: 7, counter: 1, sent_ts: 0, flooded: true, dbm: null, keep: false, db_row: 1 });

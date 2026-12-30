@@ -50,9 +50,23 @@ pub struct Neighbor {
     /// How well it hears this node, 0..100; None while unknown (the neighbour has not
     /// reported us, or stopped)
     pub q_tx: Option<i32>,
-    /// Signal of its last frame heard here; None on firmware that does not print it
+    /// Signal of its last announce heard here; None on firmware that does not print it
     pub rssi: Option<i32>,
     pub snr: Option<i32>,
+    /// How old that signal reading is, in seconds. A node keeps the reading of the last
+    /// announce while beacons keep the neighbour alive, so it can be minutes old. Known only
+    /// for the gateway (its `nbrdump`); None for a status reply, which does not carry it.
+    pub age_s: Option<u32>,
+}
+
+/// A signal reading older than this is not a measurement of now: shown as old, and kept out
+/// of the history and of the noise estimate. Two rounds of the gateway's `info`.
+pub const SIGNAL_OLD_S: u32 = 120;
+
+impl Neighbor {
+    pub fn signal_old(&self) -> bool {
+        self.age_s.is_some_and(|a| a > SIGNAL_OLD_S)
+    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -102,6 +116,7 @@ fn is_id(s: &str) -> bool {
 /// None when no `node` line was found.
 pub fn parse(text: &str) -> Option<NodeInfo> {
     let mut n = NodeInfo::default();
+    let mut ages: Vec<(String, u32)> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r');
         let t = line.trim_start();
@@ -145,6 +160,12 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
             n.batt_note = Some("battery reading not calibrated".into());
         } else if t.starts_with("batt: no VBAT") {
             n.batt_note = Some("this board cannot measure its battery".into());
+        } else if let Some(rest) = t.strip_prefix("[nbrs] ") {
+            // `nbrdump`: `[nbrs] <id> age=12s rssi=-8 snr=12`, the age of the reading `info` prints
+            let id = rest.split_whitespace().next().unwrap_or("");
+            if let (true, Some(age)) = (is_id(id), kv(t, "age").and_then(|a| a.trim_end_matches('s').parse().ok())) {
+                ages.push((id.to_ascii_uppercase(), age));
+            }
         } else if let Some(rest) = t.strip_prefix("nbr ") {
             // `info`'s form has "(x100)"; nbrdump prints a different `nbr` line for the
             // neighbours' own reports, which is not this node's view.
@@ -162,6 +183,7 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
                 q_tx: (q_tx >= 0).then_some(q_tx),
                 rssi: num(t, "rssi"),
                 snr: num(t, "snr"),
+                age_s: None,
             });
         } else if t.starts_with("route dst=") {
             if let (Some(dst), Some(via), Some(cost), Some(hops)) =
@@ -182,6 +204,9 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
                 n.rf = Some(Radio { freq_hz, bw_hz, sf, cr, power_dbm, sync: sync.to_string(), preamble });
             }
         }
+    }
+    for x in &mut n.nbrs {
+        x.age_s = ages.iter().find(|(id, _)| *id == x.id).map(|(_, a)| *a);
     }
     (!n.id.is_empty()).then_some(n)
 }
@@ -317,6 +342,7 @@ impl Stream {
                             q_tx: (q_tx >= 0).then_some(q_tx),
                             rssi: num(t, "rssi"),
                             snr: num(t, "snr"),
+                            age_s: None,
                         });
                     }
                     return out;
@@ -458,7 +484,7 @@ mod tests {
         assert_eq!(n.nbrs.len(), 3);
         assert_eq!(
             n.nbrs[1],
-            Neighbor { id: "A36F6EE3739D431AC7967CBE6702FD0B".into(), q_rx: 100, q_tx: Some(100), rssi: Some(-55), snr: Some(11) }
+            Neighbor { id: "A36F6EE3739D431AC7967CBE6702FD0B".into(), q_rx: 100, q_tx: Some(100), rssi: Some(-55), snr: Some(11), age_s: None }
         );
         assert_eq!(n.routes_to.len(), 6);
         assert_eq!(n.routes_to[3].hops, 11);
@@ -623,4 +649,21 @@ mod tests {
         assert!(matches!(st.line("[ctrl] REJECTED verdict=3")[0], Event::Local(Local::Refused(_))));
         assert!(st.line("[ctrl] BLOCK ttl expired -> unblocked 182EE698E679FC9A46DF08DF42DBC271").is_empty());
     }
+    #[test]
+    fn nbrdump_gives_the_age_of_each_signal_reading() {
+        let t = "node 7308974151B9520E48135B7AFA0623D4  neighbors=2 routes=3 blocked=0  role=companion  name=gw\r\n\
+                   nbr 3B48E8AD5DA138D6DCB1038046AAA9F5  q_rx=100 q_tx=100 (x100)  myAlias=250 theirAlias=218 rssi=-84 snr=8\r\n\
+                   nbr 0558031D77264158D2CA4C64D8828AB4  q_rx=99 q_tx=98 (x100)  myAlias=13 theirAlias=14 rssi=-40 snr=11\r\n\
+                 [nbrs] 3B48E8AD5DA138D6DCB1038046AAA9F5 age=312s rssi=-84 snr=8 batt=95%\r\n\
+                   nbr 0558031D77264158D2CA4C64D8828AB4 q_rx=99 alias=13\r\n\
+                 [nbrs] 0558031D77264158D2CA4C64D8828AB4 age=7s rssi=-40 snr=11\r\n";
+        let n = parse(t).unwrap();
+        assert_eq!(n.nbrs.len(), 2);
+        assert_eq!((n.nbrs[0].age_s, n.nbrs[0].signal_old()), (Some(312), true));
+        assert_eq!((n.nbrs[1].age_s, n.nbrs[1].signal_old()), (Some(7), false));
+        // without nbrdump the age is unknown, and an unknown age is not called old
+        let n = parse(&t.lines().filter(|l| !l.contains("[nbrs]")).collect::<Vec<_>>().join("\n")).unwrap();
+        assert_eq!((n.nbrs[0].age_s, n.nbrs[0].signal_old()), (None, false));
+    }
+
 }

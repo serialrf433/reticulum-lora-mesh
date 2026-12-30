@@ -212,6 +212,21 @@ const tests = {
     const cells = await ev(`[...document.querySelectorAll('#dinfo table tbody tr:first-child td')].map(td => td.innerText.replace(/\\s+/g, ' '))`);
     assert.equal(cells.length, 3); assert.match(cells[1], /-47 dBm · 12 dB/); assert.match(cells[2], /-35 dBm · 9 dB/); assert.doesNotMatch(await text('#dinfo'), /there:|Signal/);
   },
+  async 'the list marks nodes behind the newest build'() {
+    const s = F.mesh(); s.nodes[NEAR].status.fw = '0.24.4'; s.nodes[FAR].status.fw = '0.24.4-3-gabc1234'; s.nodes[OLD].status.fw = '0.24.2-11-g8d0';
+    await fresh({ snap: s }); await ev(`fake.fwver = '0.24.4'; fwVerAt -= 301000`); await emit(s);
+    await until(`!!document.querySelector('#leftbd tr[data-id="${OLD}"] td:nth-child(4) .tag')`);
+    const cell = (id) => ev(`document.querySelector('#leftbd tr[data-id="${id}"] td:nth-child(4)').innerText.replace(/\\s+/g, ' ')`);
+    assert.doesNotMatch(await cell(NEAR), /update|differs/); assert.doesNotMatch(await cell(FAR), /update|differs/, 'a newer build is not behind');
+    assert.match(await cell(OLD), /0\.24\.2-11 update/);
+  },
+  async 'a signal reading that is minutes old shows its age'() {
+    const s = withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', nbrs: [F.nbr({ id: OLD, rssi: -84, snr: 8, age_s: 312 }), F.nbr({ id: FAR, rssi: -40, snr: 11, age_s: 7 })] }) });
+    await fresh({ snap: s }); await pickNode(NEAR);
+    const rows = await ev(`[...document.querySelectorAll('#dinfo table tbody tr')].map(tr => tr.children[1].innerText.replace(/\\s+/g, ' '))`);
+    assert.match(rows[0], /-84 dBm · 8 dB · 5 min ago/); assert.match(rows[1], /-40 dBm · 11 dB$/);
+    assert.equal(await ev(`document.querySelectorAll('#dinfo table .old').length`), 1);
+  },
   async 'a node without a cut-off starts at 3300 / 3600'() {
     await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', settings: F.settings() }) }) }); await pickNode(NEAR);
     assert.deepEqual(await ev(`['s-cut', 's-res'].map(i => document.getElementById(i).value)`), ['3300', '3600']); assert.match(await text('#settings'), /Now: off/);

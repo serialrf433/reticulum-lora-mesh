@@ -77,6 +77,7 @@
   tr.click { cursor: pointer; } tr.click:hover, tr.sel { background: var(--hl); }
   td.n { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .sub { color: var(--muted); font-size: 11.5px; }
+  .sub .old { opacity: .6; font-style: italic; }
   .id { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
   .tag { display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: 10px; border: 1px solid currentColor; margin-left: 4px; white-space: nowrap; }
   .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
@@ -297,6 +298,16 @@ function tab(which) {
 $('#tab-net').onclick = () => tab('net');
 $('#tab-fw').onclick = () => tab('fw');
 
+// A neighbour's signal. A node keeps the reading of the last announce it heard, so it can be
+// minutes old while the neighbour still counts as there: past two minutes it shows its age.
+// The age is known for the gateway only.
+function signal(x) {
+  if (!x || !x.rssi) return '';
+  const t = `${x.rssi} dBm · ${x.snr} dB`;
+  if (x.age_s == null || x.age_s <= 120) return t;
+  const age = x.age_s < 5400 ? `${Math.round(x.age_s / 60)} min ago` : `${Math.round(x.age_s / 3600)} h ago`;
+  return `<span class="old" title="Not heard since. The quality above is current.">${t} · ${age}</span>`;
+}
 function ago(ts, now) {
   if (!ts) return 'never';
   const s = Math.max(0, now - ts);
@@ -319,6 +330,15 @@ function quality(q) {
 const volts = (mv) => `${(mv / 1000).toFixed(2)} V`;
 // Over the air a node sends only the first 12 characters of its version ("0.18.0-82-g2"), so
 // compare and show the release and build number only ("0.18.0-82").
+// Is firmware `a` older than `b`? By version, then by the builds since it ("0.24.2-11-g…").
+// null when either cannot be read.
+function fwOlder(a, b) {
+  const p = (v) => { const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g)?/.exec(v || ''); return m ? [+m[1], +m[2], +m[3], +(m[4] || 0)] : null; };
+  const x = p(a), y = p(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
 const fwShort = (fw) => { const m = /^\d+\.\d+\.\d+(-\d+)?/.exec(fw || ''); return m ? m[0] : (fw || ''); };
 
 // ---- USB ----
@@ -491,6 +511,7 @@ const removeHtml = (v) => gw.running && v.is_gateway ? '' : `<h2>Remove</h2>
   <p class="note" id="rmmsg">Only in this app: the node itself is not changed. The app stops asking it for its status and stops keeping a power you set here. You can show it again below the list.</p>`;
 
 function renderNetTable() {
+  fwVersion();   // asks at most every 5 minutes
   const el = $('#leftbd');
   const nodes = Object.values(gw && gw.nodes || {});
   $('#lefthd').textContent = `Network${nodes.length ? ` · ${nodes.length} nodes` : ''}`;
@@ -506,13 +527,16 @@ function renderNetTable() {
   el.innerHTML = `<table><thead><tr><th>Node</th><th>Battery</th><th>Up for</th><th>Firmware</th><th>Power</th><th>Heard</th></tr></thead><tbody>
     ${nodes.map((v) => {
       const s = v.status || {};
-      const old = gwFw && s.fw && fwShort(s.fw) !== fwShort(gwFw);
+      // against the newest build on offer; while that is not known, against the gateway's
+      const behind = fwVer ? fwOlder(s.fw, fwVer) : null;
+      const fwTag = behind ? `<div><span class="tag warn" style="margin:0" title="Newest build: ${esc(fwVer)}">update</span></div>`
+        : behind === null && !fwVer && gwFw && s.fw && fwShort(s.fw) !== fwShort(gwFw) ? '<div><span class="tag warn" style="margin:0">differs</span></div>' : '';
       const busyTag = v.pending ? '<span class="tag">sending…</span>' : '';
       return `<tr class="click${selected === v.id ? ' sel' : ''}" data-id="${esc(v.id)}">
         <td>${label(v.id)}${aclTag(v)}${busyTag}<div class="sub">${roleName(s.role, s.board)}${v.hops != null && !v.is_gateway ? ` · ${v.hops} hop${v.hops === 1 ? '' : 's'}` : ''}</div></td>
         <td class="n">${batteryCell(v)}</td>
         <td class="n">${uptime(s.up_min)}${s.up_min != null && s.up_min < 60 ? '<div><span class="tag warn" style="margin:0">restarted</span></div>' : ''}</td>
-        <td class="n" title="${esc(s.fw || '')}">${esc(fwShort(s.fw) || '—')}${old ? '<div><span class="tag warn" style="margin:0">differs</span></div>' : ''}</td>
+        <td class="n" title="${esc(s.fw || '')}">${esc(fwShort(s.fw) || '—')}${fwTag}</td>
         <td class="n">${s.power_dbm != null ? s.power_dbm + ' dBm' : '—'}${v.power_kept != null ? '<div class="sub">set here</div>' : ''}</td>
         <td class="n">${heardCell(v)}</td></tr>`;
     }).join('')}</tbody></table>
@@ -551,8 +575,8 @@ function renderDetail() {
     const back = theirView(x.id);
     const oneWay = x.q_tx == null || (back && back.q_tx == null);
     return `<tr><td>${label(x.id)}${oneWay ? '<span class="tag bad">one way</span>' : ''}</td>
-      <td class="n">${quality(x.q_rx)}<div class="sub">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : ''}</div></td>
-      <td class="n">${quality(x.q_tx)}<div class="sub">${back && back.rssi ? `${back.rssi} dBm · ${back.snr} dB` : ''}</div></td></tr>`;
+      <td class="n">${quality(x.q_rx)}<div class="sub">${signal(x)}</div></td>
+      <td class="n">${quality(x.q_tx)}<div class="sub">${signal(back)}</div></td></tr>`;
   }).join('');
   const info = `
     <div class="id muted">${esc(v.id)}</div>
@@ -571,7 +595,7 @@ function renderDetail() {
     </dl>
     <h2>Neighbours</h2>
     ${nb ? `<table><thead><tr><th>Node</th><th>It hears</th><th>Hears it</th></tr></thead><tbody>${nb}</tbody></table>
-      <p class="note">"It hears": how much this node receives from the neighbour, and how strongly. "Hears it": the same the other way, from the neighbour's own report. "One way": one side does not hear the other.</p>`
+      <p class="note">"It hears": how much this node receives from the neighbour, and how strongly. "Hears it": the same the other way, from the neighbour's own report. "One way": one side does not hear the other. A signal with an age is the last one measured, not a current one; only the gateway reports that age.</p>`
       : '<p class="muted">None reported yet.</p>'}`;
   // redrawn when the node reports other settings (a fresh reply after a Set), not while typing
   const key = [v.id, v.is_gateway, v.acl, !!(gw && gw.key_pub), gw && gw.running,
@@ -764,7 +788,7 @@ function renderRead() {
     </dl>
     <details><summary class="note">What it printed</summary><pre>${esc(nodeRead.raw)}</pre></details></div>`;
   const R = n.nbrs.length ? `<table><thead><tr><th>Node</th><th>It hears</th><th>Hears it</th></tr></thead><tbody>
-    ${n.nbrs.map((x) => `<tr><td>${label(x.id)}</td><td class="n">${quality(x.q_rx)}<div class="sub">${x.rssi ? `${x.rssi} dBm · ${x.snr} dB` : ''}</div></td>
+    ${n.nbrs.map((x) => `<tr><td>${label(x.id)}</td><td class="n">${quality(x.q_rx)}<div class="sub">${signal(x)}</div></td>
       <td class="n">${quality(x.q_tx)}</td></tr>`).join('')}</tbody></table>
     <p class="note">"Hears it" comes from each neighbour's own reports.</p>` : '<p class="muted">None yet. A node needs a minute or two after starting.</p>';
   box.innerHTML = `${L}${flashBtn}${usb ? setupHtml(n) : ''}<h2>Neighbours it hears</h2>${R}`;
@@ -804,8 +828,10 @@ async function fwVersion() {
   if (fwVerBusy || (fwVer !== null && Date.now() - fwVerAt < 300000)) return;
   fwVerBusy = true;
   try { fwVer = await invoke('fw_version'); } catch (e) { if (fwVer === null) fwVer = ''; }
+  const was = fwVer;
   fwVerAt = Date.now(); fwVerBusy = false;
   const el = $('#fwver'); if (el) el.textContent = fwVer ? `newest build: ${fwVer}` : '';
+  if (fwVer !== was && netMode !== 'map') renderNetTable();   // the list marks nodes behind it
 }
 function fwMins(s) { return s < 90 ? 'under 2 min' : `about ${Math.round(s / 60)} min`; }
 
