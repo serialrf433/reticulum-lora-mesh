@@ -14,7 +14,10 @@ export const status = like('console.rs', 'RemoteStatus', { id: '', fw: '0.20.0',
 export const pending = like('gateway.rs', 'Pending', { what: 'Name', value: 'x', cmd: 7, counter: 1, sent_ts: 0, flooded: true, dbm: null, keep: false, db_row: 1 });
 export const outcome = like('gateway.rs', 'Outcome', { what: 'Name', value: 'x', result: 'applied', note: null, ts: 0, confirm_until: null, dbm: null });
 export const node = like('gateway.rs', 'NodeView', { id: '', status: null, status_ts: null, noise: null, batt: null, batt_ts: null, asked: 5, answered: 5, missed_in_row: 0, last_asked: null, hops: 1, is_gateway: false,
-  pub_hex: null, verified: true, acl: 'allowed', pending: null, last: null, power_kept: null, power_sent_ts: null });
+  pub_hex: null, verified: true, acl: 'allowed', pending: null, last: null, power_kept: null, power_sent_ts: null, ping: null });
+export const hop = like('console.rs', 'PingHop', { id8: '', rssi: -90, snr: 5, blind: false });
+export const ping = like('gateway.rs', 'PingView', { sent_ts: 0, state: 'answered', ms: 1840, out: [], back: [], silent: false });
+export const pingRow = like('db.rs', 'PingRow', { ts: 0, ms: 1840, out: [], back: [] });
 export const fw = like('fwup.rs', 'View', { target: NEAR, image: 'RAK4631 (0.20.0)', size: 352000, hash: 'ab', total: 1834, have: 612, phase: 'sending', text: '612 of 1834 chunks', started_ts: 0, rate: 168, eta_s: 1400, install: null });
 export const step = like('install.rs', 'Step', { name: '', state: 'todo' });
 export const note = like('install.rs', 'Note', { ts: 0, text: '' });
@@ -69,7 +72,7 @@ export const BACKEND = `(() => {
     place_node: a => { if (a.lat == null) delete b.placed[a.id]; else b.placed[a.id] = { lat: a.lat, lon: a.lon, ts: 1 }; },
     node_remove: a => { const s = b.snap; if (a.remove) { (b.gone ||= {})[a.id] = s.nodes[a.id]; delete s.nodes[a.id]; s.removed[a.id] = 1; } else { s.nodes[a.id] = b.gone[a.id]; delete s.removed[a.id]; } },
     alerts_list: () => strict(b.alerts, 'alert'), alerts_clear: () => { b.alerts = []; return []; }, settings_get: () => strict(b.conf, 'conf'), settings_set: a => { b.conf = a.value; }, update_check: () => strict(b.update, 'update'),
-    node_history: () => strict(b.graphs, 'graphs'), history_export: () => 'C:\\\\Users\\\\me\\\\Downloads\\\\RLM-history-1.csv', node_setup: () => strict(b.done, 'done'),
+    node_history: () => strict(b.graphs, 'graphs'), node_pings: () => strict(b.pings || [], 'pings'), history_export: () => 'C:\\\\Users\\\\me\\\\Downloads\\\\RLM-history-1.csv', node_setup: () => strict(b.done, 'done'),
     ble_scan: () => strict(b.ble, 'ble'), read_node: () => strict(b.read, 'read'), ble_read_node: () => strict(b.read, 'read'), fw_version: () => b.fwver || '0.20.0', key_import: () => '1fcd07ee' + '0'.repeat(56),
     app_info: () => ({ version: '0.1.0', commit: 'abc', data_dir: 'd', tile_dir: 't' }) };
   Object.assign(b, window.__START || {}); localStorage.setItem('streets', '0');

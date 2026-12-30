@@ -38,7 +38,11 @@ pub fn open(path: &Path) -> Result<Connection, String> {
          -- troubles told to the operator (`alerts.rs`); id '' = the gateway connection
          CREATE TABLE IF NOT EXISTS alert (
            ts INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, over_ts INTEGER,
-           cleared INTEGER NOT NULL DEFAULT 0);",
+           cleared INTEGER NOT NULL DEFAULT 0);
+         -- pings sent from the gateway (since 0.2.12): ms NULL = no answer; the ways as JSON
+         CREATE TABLE IF NOT EXISTS ping (
+           ts INTEGER NOT NULL, id TEXT NOT NULL, ms INTEGER, way_out TEXT NOT NULL, way_back TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS ping_id_ts ON ping(id, ts);",
     )
     .map_err(|e| e.to_string())?;
     // added in 0.2.4; an older history gets the column once
@@ -229,6 +233,33 @@ pub fn usual_noise(c: &Connection, id: &str, now: u64) -> Option<i32> {
 pub struct Point {
     pub ts: u64,
     pub v: f64,
+}
+
+/// A ping as kept in the history
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct PingRow {
+    pub ts: u64,
+    /// Round trip, ms; None = no answer
+    pub ms: Option<u32>,
+    pub out: Vec<crate::console::PingHop>,
+    pub back: Vec<crate::console::PingHop>,
+}
+
+pub fn add_ping(c: &Connection, ts: u64, id: &str, p: &crate::gateway::PingView) -> Result<(), String> {
+    let json = |w: &Vec<crate::console::PingHop>| serde_json::to_string(w).unwrap_or_else(|_| "[]".into());
+    c.execute("INSERT INTO ping (ts,id,ms,way_out,way_back) VALUES (?1,?2,?3,?4,?5)", params![ts as i64, id, p.ms, json(&p.out), json(&p.back)])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// The newest pings to a node, newest first
+pub fn pings(c: &Connection, id: &str, limit: u32) -> Result<Vec<PingRow>, String> {
+    let mut q = c.prepare("SELECT ts, ms, way_out, way_back FROM ping WHERE id = ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2").map_err(|e| e.to_string())?;
+    let way = |t: String| serde_json::from_str(&t).unwrap_or_default();
+    let rows = q
+        .query_map(params![id, limit], |r| Ok(PingRow { ts: r.get::<_, i64>(0)? as u64, ms: r.get(1)?, out: way(r.get(2)?), back: way(r.get(3)?) }))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]

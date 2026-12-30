@@ -4,7 +4,7 @@
 //! does not know are skipped: beacons, heartbeats and Bluetooth counters are printed in
 //! between the answers at any time.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A node as it describes itself in `info` and `rf`.
 #[derive(Serialize, Default, Debug, Clone, PartialEq)]
@@ -302,8 +302,57 @@ pub enum Local {
     Refused(String),
 }
 
+/// One hop of a ping: the node that received the frame, and how it heard it
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PingHop {
+    /// The first 8 hex digits of the node id
+    pub id8: String,
+    pub rssi: i32,
+    pub snr: i32,
+    /// The frame reached this node as a blind frame (a hop that works one way)
+    pub blind: bool,
+}
+
+/// What the gateway node printed for a ping it sent: the answer, or that none came
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ping {
+    pub id: String,
+    pub seq: u32,
+    /// Round trip in ms; None = no answer
+    pub ms: Option<u32>,
+    pub out: Vec<PingHop>,
+    pub back: Vec<PingHop>,
+}
+
+/// "AABBCCDD/-97/-4,EEFF0011/-71/9b" or "-"
+fn ping_way(t: &str) -> Option<Vec<PingHop>> {
+    if t == "-" {
+        return Some(Vec::new());
+    }
+    t.split(',')
+        .map(|h| {
+            let (h, blind) = h.strip_suffix('b').map_or((h, false), |h| (h, true));
+            let mut p = h.split('/');
+            let id8 = p.next().filter(|i| i.len() == 8 && i.bytes().all(|b| b.is_ascii_hexdigit()))?.to_ascii_uppercase();
+            let (rssi, snr) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+            p.next().is_none().then_some(PingHop { id8, rssi, snr, blind })
+        })
+        .collect()
+}
+
+/// `[ping] <id> seq=N ms=T out=… back=…` or `[ping] <id> seq=N no answer`
+fn parse_ping(rest: &str) -> Option<Ping> {
+    let id = rest.split_whitespace().next().filter(|i| is_id(i))?.to_ascii_uppercase();
+    let seq = num(rest, "seq")?;
+    if rest.ends_with(" no answer") {
+        return Some(Ping { id, seq, ms: None, out: Vec::new(), back: Vec::new() });
+    }
+    Some(Ping { id, seq, ms: Some(num(rest, "ms")?), out: ping_way(kv(rest, "out")?)?, back: ping_way(kv(rest, "back")?)? })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Ping(Ping),
     Status(RemoteStatus),
     Batt(BattReport),
     Ann(Ann),
@@ -405,6 +454,8 @@ impl Stream {
                 nbrs: Vec::new(),
                 id,
             });
+        } else if let Some(rest) = t.strip_prefix("[ping] ") {
+            out.extend(parse_ping(rest).map(Event::Ping));
         } else if let Some(rest) = t.strip_prefix("[ann] ") {
             let id = rest.split_whitespace().next().unwrap_or("");
             if is_id(id) {
@@ -464,6 +515,33 @@ mod tests {
 
     const V082: &str = include_str!("../tests/fixtures/info_companion_v082.txt");
     const V074: &str = include_str!("../tests/fixtures/info_old_v074.txt");
+
+    #[test]
+    fn a_ping_answer_gives_both_ways() {
+        let id = "B03EF63A3E429A2C5D7448B3E23C0693";
+        let mut st = Stream::default();
+        let ev = st.line(&format!("[ping] {id} seq=7 ms=1840 out=e30baa52/-97/-4b,B03EF63A/-71/9 back=C7576F3E/-60/11"));
+        let hop = |id8: &str, rssi, snr, blind| PingHop { id8: id8.into(), rssi, snr, blind };
+        assert_eq!(
+            ev,
+            vec![Event::Ping(Ping {
+                id: id.into(),
+                seq: 7,
+                ms: Some(1840),
+                out: vec![hop("E30BAA52", -97, -4, true), hop("B03EF63A", -71, 9, false)],
+                back: vec![hop("C7576F3E", -60, 11, false)],
+            })]
+        );
+        // a direct neighbour that answers: one entry each way; and a way with none listed
+        let ev = st.line(&format!("[ping] {id} seq=8 ms=310 out=- back=-"));
+        assert_eq!(ev, vec![Event::Ping(Ping { id: id.into(), seq: 8, ms: Some(310), out: vec![], back: vec![] })]);
+        let ev = st.line(&format!("[ping] {id} seq=9 no answer"));
+        assert_eq!(ev, vec![Event::Ping(Ping { id: id.into(), seq: 9, ms: None, out: vec![], back: vec![] })]);
+        // not taken: a cut line, a hop that is not three parts, what the command itself prints
+        for bad in [format!("[ping] {id} seq=7 ms=1840 out=E30BAA52/-97"), format!("[ping] {id} seq=7 ms=12 out=E30BAA52/-97/-4/1 back=-"), "ping seq=3 sent".to_string(), "ping got=4 answered=4".to_string()] {
+            assert_eq!(st.line(&bad), vec![], "{bad}");
+        }
+    }
 
     #[test]
     fn companion_on_current_firmware() {

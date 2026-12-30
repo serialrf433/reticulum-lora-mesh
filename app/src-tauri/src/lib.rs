@@ -765,6 +765,23 @@ fn gateway_ask(state: State<'_, AppState>, id: String) {
     }
 }
 
+/// Send one ping to a node: the route there and back, in its `ping` once the answer is in
+#[tauri::command]
+fn node_ping(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    sign::parse_id(&id)?;
+    let gw = state.gw.lock().unwrap();
+    let g = gw.as_ref().ok_or("The gateway is not connected")?;
+    g.ping(&id.to_ascii_uppercase())?;
+    let _ = app.emit("gateway", g.snapshot());
+    Ok(())
+}
+
+/// The pings sent to a node before, newest first
+#[tauri::command]
+fn node_pings(state: State<'_, AppState>, id: String) -> Result<Vec<db::PingRow>, String> {
+    db::pings(&state.db.lock().unwrap(), &id, 50)
+}
+
 /// Take a node off the list, or (`remove` false) show it again. Its history and its approval stay.
 #[tauri::command]
 fn node_remove(app: tauri::AppHandle, state: State<'_, AppState>, id: String, remove: bool) -> Result<(), String> {
@@ -938,6 +955,8 @@ pub fn run() {
             gateway_stop,
             gateway_state,
             gateway_ask,
+            node_ping,
+            node_pings,
             key_status,
             key_import,
             key_forget,
