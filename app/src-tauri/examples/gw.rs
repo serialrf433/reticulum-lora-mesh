@@ -35,7 +35,7 @@ fn main() {
         if v.is_gateway || (v.verified && v.pub_hex.as_deref().is_some_and(|p| k.allowed(p))) { "allowed".into() }
         else if v.verified { "pending".into() } else { "unverified".into() }
     });
-    let keeper: gateway::Keeper = Arc::new(|_, _| None);
+    let keeper: gateway::Keeper = Arc::new(|_, _, _| None);
     let t0 = std::time::Instant::now();
     let g = gateway::start(conn, dbc.clone(), Default::default(), acl, key_pub, keeper, move |s| {
         let t = t0.elapsed().as_secs();
