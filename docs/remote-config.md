@@ -172,7 +172,10 @@ need firmware that has it.
 
 Then one byte for the noise the node's radio hears with nothing on the air, printed as
 `noise=-113` (dBm) once it is known. About -115 is a quiet place. `info` prints it in its
-`rx noise=` line, with the receiver resets (`agc [on|off|reset]`).
+`rx noise=` line, with the receiver resets (`agc [on|off|reset]`). The figure is
+the median of the last 32 readings of 6.4 s each (about three and a half minutes), so one loud
+neighbour on the air does not show as noise; `info` also prints `peak=`, the highest of those
+readings, where noise that comes in bursts shows, and `last=`, the newest.
 
 Since v0.26.0 a **settings list** follows the noise: `u8 count`, then per setting `u8 key`,
 `u8 length` and the value (`lib/mesh/settings.h`). Every setting added from v0.26.0 on is

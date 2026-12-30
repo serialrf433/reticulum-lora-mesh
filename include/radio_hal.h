@@ -170,6 +170,8 @@ public:
     void     set_trim_hz(int32_t hz) { trim_.set(hz); }
     // What the radio hears with nothing on the air, dBm; 0 = not known yet.
     int8_t   noise_dbm() const { return noise_.dbm(); }
+    int8_t   noise_peak_dbm() const { return noise_.peak(); }   // the highest 6 s figure of the last 3.5 minutes
+    int8_t   noise_last_dbm() const { return noise_.last(); }   // the newest 6 s figure
     // Set the receiver up again every few minutes: its automatic gain can stick after a strong
     // signal and leave it nearly deaf (MeshCore's agc.reset.interval). Skipped while busy.
     void     set_agc_reset(bool on)  { agc_on_ = on; agc_ms_ = millis(); }
