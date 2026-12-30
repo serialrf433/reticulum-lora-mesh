@@ -111,7 +111,7 @@ the node and not acknowledged.
 | 10 | location | 4 bytes, a map cell; all zero removes it (3.3) | `loc <cell>\|off` |
 | 11 | battery calibration | u16 mV, what a meter reads on the battery at that moment; the node scales its reading to it. Measure with USB unplugged: USB changes what some boards read. Refused by a board that cannot measure its battery | `batt cal <mV>` |
 | 12 | save the transmit power | i8 dBm: the power the node runs at now. The node saves it, so it survives a restart. Refused for any other value, and while a lowered power is on its 60 s trial: set the power with POWER (and CONFIRM) first, then save it | `rf power <dBm>`, `rf apply` |
-| 13 | relay | u8 0/1: pass on frames for other nodes (1, the default) or only its own. For a node that moves (v0.26.0) | `relay on\|off` |
+| 13 | relay | u8 0/1: pass on frames for other nodes or only its own (v0.26.0). Unset, a repeater relays and a companion does not (v0.26.1) | `relay on\|off\|auto` |
 | 14 | boosted receive gain | u8 0 off, 1 on, 2 the board's default. Refused on a radio chip without it (v0.26.0) | `rxboost on\|off\|default` |
 | 15 | transmit limit | u8 percent of the time, 1..100; 100 = none (v0.26.0) | `duty <percent>` |
 
