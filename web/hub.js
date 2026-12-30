@@ -257,6 +257,7 @@ function act(what, line, re, after){
     say('', what+'…'); const t = await askSure(line, re);
     if (t===null) { if (provConnected) say('bad', '✗ '+what+': '+NO_ANSWER); }
     else if (/^usage/.test(t)) say('bad', '✗ '+what+': the node refused the value ('+t+')');
+    else if (/^unknown cmd/.test(t)) say('bad', '✗ '+what+": this node's firmware does not have it yet. Update the firmware.");
     else say('ok', '✓ '+(after ? after(t) : what+': '+t));
     return t; }); }
 // Which role the node really has, from what it reported.
@@ -330,6 +331,12 @@ prov.onLine = t => {
   if ((m=t.match(/^lowbatt cut=(\d+)mV resume=(\d+)mV/))) { lbFill($('lb_cut'), $('lb_res'), m[1], m[2]); $('lb_val').textContent = m[1]+' mV, resume '+m[2]+' mV'
       + (/NOT calibrated/.test(t) ? ' (inactive: calibrate the battery first)' : ''); pwrPill(); }
   else if (/^lowbatt off/.test(t)) { $('lb_val').textContent = 'off'; pwrPill(); }
+  // relaying and radio limits (firmware 0.26.0): `relay on|off refused=N  duty N% …`, `rxboost on|off …`
+  if ((m=t.match(/^relay (on|off) refused=\d+\s+duty (\d+)%/))) { $('relay_val').textContent = m[1];
+    $('duty_val').textContent = +m[2] >= 100 ? 'none' : m[2]+' % of the time'; $('duty_in').value = m[2];
+    mark('ck-opt', 'ok', 'relay '+m[1]+(+m[2] >= 100 ? '' : ', limit '+m[2]+' %')); }
+  if ((m=t.match(/^rxboost (on|off)/))) $('rxb_val').textContent = m[1];
+  else if (/^rxboost: this radio chip has none/.test(t)) $('rxb_val').textContent = 'this radio has none';
   roleShow();
   if ((m=t.match(/^loc (off|[0-9A-HJKMNP-TV-Z]{6})$/))) locShow($('loc_val'), m[1]==='off' ? '' : m[1]);
   else if (/^unknown cmd: loc\b/.test(t)) $('loc_val').textContent = 'this firmware has no location: update it';
@@ -386,6 +393,8 @@ async function provConnect(kind) {          // true when the port is open
     setTimeout(()=>prov.send('kiss'), 3200);      // RNode mode
     setTimeout(()=>prov.send('sleep'), 3600);     // repeater power
     setTimeout(()=>prov.send('lowbatt'), 4000);
+    setTimeout(()=>prov.send('relay'), 4400);     // relaying and radio limits (an older node: unknown cmd)
+    setTimeout(()=>prov.send('rxboost'), 4800);
     setTimeout(()=>prov.send('loc'), 4400);       // location
     return true;
   } catch(e){
@@ -396,7 +405,8 @@ async function provConnect(kind) {          // true when the port is open
 async function provDisconnect(){ const closing=prov.close(); provNodeId=null; provConnected=false; connShow('','not connected');
   $('provName').textContent=''; $('name_in').value='';
   $('provNode').textContent='not connected'; $('provNode').className='pill'; $('provFw').textContent='fw —';
-  for (const id of ['ck-pin','ck-key','ck-kiss','ck-pwr']) mark(id,'','pending');
+  for (const id of ['ck-pin','ck-key','ck-kiss','ck-pwr','ck-opt']) mark(id,'','pending');
+  for (const id of ['relay_val','duty_val','rxb_val']) $(id).textContent='—';
   $('sleep_val').textContent='—'; $('lb_val').textContent='—'; kissSaved=null; provBoard=''; roleShow(); await closing; }
 function needConn(){ if(!provConnected){ plog('⚠ connect to the node first (USB or BLE)'); say('bad','✗ Connect to the node first.'); return false; } return true; }
 
@@ -481,6 +491,14 @@ $('kiss_on').onclick=()=>{ if(needConn()) kissOn(); };
 $('kiss_off').onclick=()=>{ if(needConn()) act('Turning Reticulum mode off','kiss off',/^KISS off/,()=>'Reticulum mode off'); };
 $('sleep_on').onclick=()=>{ if(needConn()) act('Turning sleep on','sleep on',/^sleep on/,()=>'Sleep on'); };
 $('sleep_off').onclick=()=>{ if(needConn()) act('Turning sleep off','sleep off',/^sleep off/,()=>'Sleep off'); };
+const OPT_RE=/^relay (on|off) refused=|^usage: (relay|duty)|^unknown cmd: (relay|duty)/;
+$('relay_on').onclick=()=>{ if(needConn()) act('Turning relay on','relay on',OPT_RE,()=>'Relay on'); };
+$('relay_off').onclick=()=>{ if(needConn()) act('Turning relay off','relay off',OPT_RE,()=>'Relay off: this node passes on nothing for others'); };
+$('duty_set').onclick=()=>{ if(!needConn())return; const d=+$('duty_in').value;
+  if(!(Number.isInteger(d) && d>=1 && d<=100)){ say('bad','✗ Transmit limit: 1 to 100 %'); return; }
+  act('Setting the transmit limit','duty '+d,OPT_RE,()=>d>=100 ? 'No transmit limit' : 'Transmit limit '+d+' %'); };
+for (const [id,how] of [['rxb_on','on'],['rxb_off','off'],['rxb_def','default']])
+  $(id).onclick=()=>{ if(needConn()) act('Setting the receive gain boost','rxboost '+how,/^rxboost|^usage: rxboost|^unknown cmd: rxboost/,t=>/has none/.test(t) ? 'This radio has no receive gain boost' : 'Receive gain boost '+t.split(' ')[1]); };
 // Low-battery cut-off fields: 3300 mV and resume at cut + 300 until the node reports its own, so
 // turning it on is one click. The resume level follows the cut level until it is typed in.
 function lbPair(cut, res){ res.addEventListener('input',()=>{ res.dataset.own='1'; });
