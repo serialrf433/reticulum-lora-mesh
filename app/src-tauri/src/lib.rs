@@ -61,6 +61,7 @@ impl AppState {
             gateway::Snapshot {
                 nodes: gateway::from_history(&db),
                 removed: db::removed(&db).unwrap_or_default(),
+                forgotten: db::forgotten(&db).unwrap_or_default(),
                 now: gateway::now(),
                 key_pub: self.key_pub.lock().unwrap().clone(),
                 ..Default::default()
@@ -277,6 +278,7 @@ fn keep_watch(app: tauri::AppHandle) {
                 }
                 let still = |id: &str, kind: &str| {
                     !s.removed.contains_key(id)
+                        && !s.forgotten.contains_key(id)
                         && match kind {
                             alerts::SILENT => cfg.alert_silent && !mobile.contains(id),
                             alerts::BATT => cfg.alert_batt,
@@ -786,18 +788,26 @@ fn node_pings(state: State<'_, AppState>, id: String) -> Result<Vec<db::PingRow>
 }
 
 /// Take a node off the list, or (`remove` false) show it again. Its history and its approval stay.
+/// `forget`: off the list only until it is heard again; otherwise hidden until shown again.
 #[tauri::command]
-fn node_remove(app: tauri::AppHandle, state: State<'_, AppState>, id: String, remove: bool) -> Result<(), String> {
+fn node_remove(app: tauri::AppHandle, state: State<'_, AppState>, id: String, remove: bool, forget: Option<bool>) -> Result<(), String> {
     sign::parse_id(&id)?;
+    let forget = forget.unwrap_or(false);
     let gw = state.gw.lock().unwrap();
     if remove {
         if let Some(g) = gw.as_ref() {
-            g.remove_node(&id)?;
+            g.remove_node(&id, forget)?;
         }
-        db::set_removed(&state.db.lock().unwrap(), &id, true, gateway::now())?;
+        let db = state.db.lock().unwrap();
+        if forget {
+            db::set_forgotten(&db, &id, true, gateway::now())?;
+        } else {
+            db::set_removed(&db, &id, true, gateway::now())?;
+        }
     } else {
         let known = {
             let db = state.db.lock().unwrap();
+            db::set_forgotten(&db, &id, false, 0)?;
             db::set_removed(&db, &id, false, gateway::now())?;
             gateway::from_history(&db).remove(&id)
         };

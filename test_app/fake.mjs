@@ -70,7 +70,7 @@ export const BACKEND = `(() => {
   const answer = { gateway_state: () => strict(b.snap, 'snapshot'), list_ports: () => strict(b.ports, 'port'), placed_list: () => strict(b.placed, 'placed'),
     mobile_list: () => strict(b.mobile, 'mobile'), node_mobile: a => { b.mobile[a.id] = a.mobile; },
     place_node: a => { if (a.lat == null) delete b.placed[a.id]; else b.placed[a.id] = { lat: a.lat, lon: a.lon, ts: 1 }; },
-    node_remove: a => { const s = b.snap; if (a.remove) { (b.gone ||= {})[a.id] = s.nodes[a.id]; delete s.nodes[a.id]; s.removed[a.id] = 1; } else { s.nodes[a.id] = b.gone[a.id]; delete s.removed[a.id]; } },
+    node_remove: a => { const s = b.snap; if (a.remove) { (b.gone ||= {})[a.id] = s.nodes[a.id]; delete s.nodes[a.id]; if (!a.forget) s.removed[a.id] = 1; } else { s.nodes[a.id] = b.gone[a.id]; delete s.removed[a.id]; } },
     alerts_list: () => strict(b.alerts, 'alert'), alerts_clear: () => { b.alerts = []; return []; }, settings_get: () => strict(b.conf, 'conf'), settings_set: a => { b.conf = a.value; }, update_check: () => strict(b.update, 'update'),
     node_history: () => strict(b.graphs, 'graphs'), node_pings: () => strict(b.pings || [], 'pings'), history_export: () => 'C:\\\\Users\\\\me\\\\Downloads\\\\RLM-history-1.csv', node_setup: () => strict(b.done, 'done'),
     ble_scan: () => strict(b.ble, 'ble'), read_node: () => strict(b.read, 'read'), ble_read_node: () => strict(b.read, 'read'), fw_version: () => b.fwver || '0.20.0', key_import: () => '1fcd07ee' + '0'.repeat(56),
