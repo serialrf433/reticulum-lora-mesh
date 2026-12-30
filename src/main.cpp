@@ -2368,8 +2368,9 @@ static bool node_companion() {
 // The noise figure needs about 6 s of listening after a start or a receiver reset.
 static const char* agc_line(char* l, size_t cap) {
     char n[12]; if (radio.noise_dbm()) snprintf(n, sizeof(n), "%d", (int)radio.noise_dbm()); else snprintf(n, sizeof(n), "?");
-    snprintf(l, cap, "rx noise=%s agc=%s resets=%lu took=%lums", n, radio.agc_reset_on() ? "on" : "off",
-             (unsigned long)radio.agc_reset_count(), (unsigned long)radio.agc_reset_ms());
+    // noise: the median of the last 3.5 minutes; peak: the highest 6 s figure in them; last: the newest
+    snprintf(l, cap, "rx noise=%s peak=%d last=%d agc=%s resets=%lu took=%lums", n, (int)radio.noise_peak_dbm(), (int)radio.noise_last_dbm(),
+             radio.agc_reset_on() ? "on" : "off", (unsigned long)radio.agc_reset_count(), (unsigned long)radio.agc_reset_ms());
     return l;
 }
 
