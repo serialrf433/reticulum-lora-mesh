@@ -3404,7 +3404,7 @@ dependencies = [
 
 [[package]]
 name = "rlm-desktop"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "base64 0.22.1",
  "blake2",
