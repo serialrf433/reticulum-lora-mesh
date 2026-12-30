@@ -410,7 +410,7 @@ fn local_status(n: &NodeInfo) -> RemoteStatus {
         cell: n.cell.clone(),
         // `info` gives the cut-off and sleep, not the beacon interval
         settings: (n.lowbatt.is_some() || n.sleep.is_some())
-            .then(|| console::Settings { lowbatt: n.lowbatt, beacon_s: None, sleep: n.sleep }),
+            .then(|| console::Settings { lowbatt: n.lowbatt, beacon_s: None, sleep: n.sleep, relay: n.relay, duty: n.duty, rxboost: n.rxboost }),
         board: n.board.clone(),
         noise_dbm: n.noise_dbm,
         nbrs: n.nbrs.clone(),

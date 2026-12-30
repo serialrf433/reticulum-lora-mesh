@@ -629,7 +629,7 @@ function renderDetail() {
     };
   } else {
     $('#dinfo').innerHTML = info;
-    document.querySelectorAll('#settings button[data-send]').forEach((b) => b.disabled = !!v.pending);
+    document.querySelectorAll('#settings button[data-send]').forEach((b) => b.disabled = setOff(b, v));
   }
   const a = $('#asknow'); if (a) a.onclick = () => invoke('gateway_ask', { id: selected });
   renderPing(v);
@@ -734,6 +734,11 @@ function settingsHtml(v) {
   const lbNow = !lb ? old : lbOn ? `on, ${lb[0]} mV, resume ${lb[1]} mV` : 'off';
   const bcNow = st.beacon_s == null ? old : st.beacon_s ? `${st.beacon_s} s` : 'automatic';
   const slNow = st.sleep == null ? old : st.sleep ? 'on' : 'off';
+  // relay, transmit limit and receive gain: in the reply since firmware v0.26.0
+  const old26 = 'this node does not report it (firmware before v0.26.0)', has26 = st.duty != null;
+  const rlNow = st.relay == null ? old26 : st.relay ? 'on' : 'off';
+  const dtNow = st.duty == null ? old26 : st.duty >= 100 ? 'none' : `${st.duty} % of the time`;
+  const rbNow = st.rxboost == null ? (has26 ? 'this node\'s radio has none' : old26) : st.rxboost ? 'on' : 'off';
   return `<h2>Settings <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· one at a time, each signed and confirmed by the node</span></h2>
     <div class="set">
       <span class="lab">Name</span><span class="ins"><input type="text" id="s-name" maxlength="20" value="${esc(s.name || '')}"></span><button data-send="name">Set</button>
@@ -748,6 +753,12 @@ function settingsHtml(v) {
       <span class="hint">If the battery figure above is off: measure the battery with a meter while the node runs from it, with USB unplugged, and enter what the meter shows. Needs firmware newer than 0.22.0-3; older nodes do not confirm it.</span>
       <span class="lab">Sleep</span><span class="ins"><select id="s-sleep"><option value="0">off</option><option value="1"${st.sleep ? ' selected' : ''}>on: the processor sleeps between radio events</option></select></span><button data-send="sleep">Set</button>
       <span class="hint">Now: ${esc(slNow)}.</span>
+      <span class="lab">Relay</span><span class="ins"><select id="s-relay"><option value="1">on: passes on traffic for other nodes</option><option value="0"${st.relay === false ? ' selected' : ''}>off: only its own traffic</option></select></span><button data-send="relay" data-needs26="1">Set</button>
+      <span class="hint">Now: ${esc(rlNow)}. Turn it off on a node that moves, such as one in a car: routes through it would break as it drives away. The others then take a few minutes to route around it.</span>
+      <span class="lab">Transmit limit</span><span class="ins"><input type="number" id="s-duty" min="1" max="100" step="1" value="${st.duty ?? 100}" style="width:5.5em"> % of the time</span><button data-send="duty" data-needs26="1">Set</button>
+      <span class="hint">Now: ${esc(dtNow)}. The most the node may transmit, averaged over ten minutes; 100 = no limit. A node that has used its share waits, so a low limit makes it slow, and at a very low one its neighbours may lose sight of it.</span>
+      <span class="lab">Receive gain boost</span><span class="ins"><select id="s-rxboost"><option value="on"${st.rxboost === true ? ' selected' : ''}>on</option><option value="off"${st.rxboost === false ? ' selected' : ''}>off</option><option value="default">the board's default</option></select></span><button data-send="rxboost" data-needs26="1"${has26 && st.rxboost == null ? ' data-never="1"' : ''}>Set</button>
+      <span class="hint">Now: ${esc(rbNow)}. The radio chip's more sensitive receive mode, for about 1 mA. Turn it off to test whether a strong signal nearby is overloading the receiver.</span>
       <span class="lab">Location</span><span class="ins"><input type="text" id="s-loc" placeholder="none" value="${esc(locDraft[v.id] ?? s.cell ?? '')}" style="width:11em"><button id="locpick" title="Click a spot on the map to fill this in">Pick on map</button>${placed[v.id] ? '<button class="link" id="locfrommap" title="The 1 km cell around where you placed it on the map">from its map place</button>' : ''}</span><button data-send="loc">Set</button>
       <span class="hint" id="locwhere"></span>
       <span class="hint">A 1 km map cell (6 characters), or type latitude, longitude. The node broadcasts the cell to everyone in range. Empty = none.</span>
@@ -757,6 +768,11 @@ function settingsHtml(v) {
     ${v.is_gateway ? '<p class="note">This is the gateway: a command to it is applied there directly, if it trusts this key.</p>'
       : `<p class="note">${v.acl === 'allowed_id' ? 'Approved by its id: the gateway cannot check its identity from here. ' : ''}<button class="link" id="revoke">Stop approving this node</button></p>`}
     <p class="note" id="setmsg"></p>`;
+}
+
+// A Set button is off while a command waits, and for a setting the node's firmware or radio does not have.
+function setOff(b, v) {
+  return !!v.pending || (!!b.dataset.needs26 && v.status?.settings?.duty == null) || !!b.dataset.never;
 }
 
 function bindSettings(v) {
@@ -776,7 +792,7 @@ function bindSettings(v) {
   const ap = $('#approve'); if (ap) ap.onclick = () => approve(v.id, true);
   const rv = $('#revoke'); if (rv) rv.onclick = () => approve(v.id, false);
   document.querySelectorAll('#settings button[data-send]').forEach((b) => {
-    b.disabled = !!v.pending;
+    b.disabled = setOff(b, v);
     b.onclick = () => {
       if (b.dataset.twice && !b.dataset.armed) {   // things that restart the node take two clicks
         b.dataset.armed = '1'; const t = b.textContent; b.textContent = b.dataset.twice;
@@ -803,6 +819,9 @@ function bindSettings(v) {
           return b;
         },
         sleep: () => $('#s-sleep').value === '1',
+        relay: () => $('#s-relay').value === '1',
+        duty: () => { const d = +$('#s-duty').value; if (!(Number.isInteger(d) && d >= 1 && d <= 100)) throw 'Transmit limit: 1 to 100 %'; return d; },
+        rxboost: () => $('#s-rxboost').value,
         loc: () => { const t = locText($('#s-loc').value); if (t == null) throw 'Location: not a map cell or a latitude, longitude'; delete locDraft[v.id]; return t; },
         ble: () => b.dataset.val === '1',
         reboot: () => null,
