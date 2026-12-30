@@ -17,9 +17,9 @@ numbers here (+10%) to arm the check for that board.
 
 | env | flash budget (bytes) | RAM budget (bytes) | baseline flash | baseline RAM | baseline version |
 |---|---|---|---|---|---|
-| `rak-4631-nrf52840` | 352256 | 90112 | 290084 | 67020 | v0.15.0 |
-| `seeed-xiaowio-nrf52840` | 353280 | 91136 | 290556 | 67140 | v0.15.0 |
-| `generic-promicro-nrf52840` | 352256 | 91136 | 290244 | 67140 | v0.15.0 |
+| `rak-4631-nrf52840` | 356352 | 90112 | 290084 | 67020 | v0.15.0 |
+| `seeed-xiaowio-nrf52840` | 357376 | 91136 | 290556 | 67140 | v0.15.0 |
+| `generic-promicro-nrf52840` | 356352 | 91136 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
 | `heltec-t114-nrf52840` | 369664 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
@@ -27,7 +27,7 @@ numbers here (+10%) to arm the check for that board.
 | `seeed-t1000e-nrf52840` | TBD | TBD | — | — | — |
 | `heltec-v4-esp32s3` | 753664 | 108544 | 428945 | 68000 | v0.15.0 |
 | `heltec-v3-esp32s3` | 811008 | 111616 | 736425 | 101260 | v0.18.0+ (2026-12-21) |
-| `seeed-xiaowio-esp32s3` | 720896 | 104448 | 432617 | 68268 | v0.15.0 |
+| `seeed-xiaowio-esp32s3` | 720896 | 108544 | 432617 | 68268 | v0.15.0 |
 | `bq-stationg2-esp32s3` | 811008 | 111616 | 733673 | 106140 | v0.24.2+ (2026-12-29) |
 | `lilygo-tlorav21-esp32` | 912384 | 115712 | 829169 | 105008 | v0.18.0-73 |
 | `lilygo-tdeck-esp32s3` | 821248 | 166912 | 746517 | 150872 | v0.21.0+ (2026-12-26) |
@@ -156,5 +156,12 @@ Baselines were captured from the `main` CI build of v0.15.0
   baselines unchanged. Remembering a destination that was just lost, and announcing it as
   unreachable (1.4 kB), put two of them 768 and 1356 bytes over and left the third 136 bytes.
   The boards use 43% of chip flash; the hard limit is the 393216-byte loader slot.
+- 2026-12: flash budgets raised by 4 KiB on three nRF52 boards (`rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` 352256 -> 356352, `seeed-xiaowio-nrf52840` 353280 -> 357376) and
+  the RAM budget by 4 KiB on `seeed-xiaowio-esp32s3` (104448 -> 108544), baselines unchanged.
+  Looking for a Reticulum destination with no known node instead of dropping its packet
+  (`rns_edge`: eight searches, 0.3 kB of RAM, 1 kB of code) put two of the nRF52 boards 640 and
+  1068 bytes over, left the third 56 bytes, and put the ESP32-S3 board 188 bytes over. The
+  nRF52 boards use 43% of chip flash; the hard limit is the 393216-byte loader slot.
 - 2026-12: `bq-stationg2-esp32s3` added (B&Q Station G2), with the screen library: 733673 flash,
   106140 RAM. Budgets as for the Heltec V3.
