@@ -3008,7 +3008,9 @@ static void tunnel_emit(node_id_t src, const uint8_t* payload, uint16_t plen) {
 static void rns_host_send(const uint8_t* p, uint16_t n) {
     mesh::RnsDecision d = rns_edge.from_host(p, n, millis());
     if (d.action == mesh::RNS_UNICAST) { tunnel_send(d.node, p, n); return; }
-    if (d.action != mesh::RNS_FANOUT) return;               // DROP / NO_ROUTE: nowhere to send
+    // SEEK: the node of this destination is not known (yet, or any more). The packet goes out
+    // like an announce, to the nodes with a host, and the answer tells where it lives.
+    if (d.action != mesh::RNS_FANOUT && d.action != mesh::RNS_SEEK) return;   // DROP / NO_ROUTE: nowhere to send
     // Fan-out is queued, not sent: rns_fanout_tick() releases it under the airtime budget.
     // A repeat of a packet already offered is dropped; a newer announce for a destination
     // replaces the one still waiting. The host's own announces (hop count 0: not passed on
@@ -3911,9 +3913,10 @@ static void handle_command(char* line) {
         uint32_t now = millis();
         uint16_t nb = rns_edge.dump_bindings(bv, mesh::RNS_BINDINGS_CAP, now);
         char l[144];
-        snprintf(l, sizeof(l), "[rns] mode=%s bindings=%u local=%u links=%u reverse=%u",
+        snprintf(l, sizeof(l), "[rns] mode=%s bindings=%u local=%u links=%u reverse=%u sought=%lu found=%lu",
                  kiss_auto() ? "auto" : "off", (unsigned)nb, (unsigned)rns_edge.local_count(),
-                 (unsigned)rns_edge.link_count(now), (unsigned)rns_edge.reverse_count(now));
+                 (unsigned)rns_edge.link_count(now), (unsigned)rns_edge.reverse_count(now),
+                 (unsigned long)rns_edge.sought(), (unsigned long)rns_edge.found());
         Serial.println(l);
         snprintf(l, sizeof(l), "[rns] fanout hosts=%u queued=%u credit=%ldms sent=%lu copies=%lu dup=%lu replaced=%lu lost=%lu",
                  (unsigned)rns_targets.host_count(now), (unsigned)rns_fanout.queued(), (long)rns_fanout.credit_ms(now),
