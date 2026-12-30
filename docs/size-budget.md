@@ -22,7 +22,7 @@ numbers here (+10%) to arm the check for that board.
 | `generic-promicro-nrf52840` | 360448 | 91136 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
-| `heltec-t114-nrf52840` | 369664 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
+| `heltec-t114-nrf52840` | 373760 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
 | `rak-3401-nrf52840` | 370688 | 93184 | 336524 | 84428 | v0.18.0+ (2026-12-21) |
 | `seeed-t1000e-nrf52840` | TBD | TBD | — | — | — |
 | `heltec-v4-esp32s3` | 753664 | 108544 | 428945 | 68000 | v0.15.0 |
@@ -169,5 +169,10 @@ Baselines were captured from the `main` CI build of v0.15.0
   by hop) costs about 3.5 kB of code and 0.1 kB of RAM. It put `generic-promicro-nrf52840` 508
   bytes over and left the other two 88 and 1416 bytes. The loader slot is 393216 bytes, so about
   36 kB remain on these boards.
+- 2026-12: flash budget raised by 4 KiB on `heltec-t114-nrf52840` (369664 -> 373760), baseline
+  unchanged. Three settings (relay on/off, receive gain over LoRa, a transmit limit) and the
+  settings table that carries them (`lib/mesh/settings.h`) cost about 4.5 kB together and put it
+  720 bytes over. With its screen it is the largest nRF52 build: about 23 kB remain below the
+  393216-byte loader slot. The other nRF52 boards stayed within their budgets.
 - 2026-12: `bq-stationg2-esp32s3` added (B&Q Station G2), with the screen library: 733673 flash,
   106140 RAM. Budgets as for the Heltec V3.
