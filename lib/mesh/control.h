@@ -48,6 +48,9 @@ enum CtrlSetKey : uint8_t {
     CTRL_SET_LOC     = 10,  // location: 4 bytes, a map cell (cell.h); all zero = none
     CTRL_SET_BATTCAL = 11,  // u16 mV: what a meter reads on the battery now; the node scales its reading to it
     CTRL_SET_POWER   = 12,  // i8 dBm: save the power the node runs at now; refused unless it is that power, kept
+    CTRL_SET_RELAY   = 13,  // u8 0/1: pass on frames for other nodes (1, the default) or not
+    CTRL_SET_RXBOOST = 14,  // u8 0 = off, 1 = on, 2 = the board's default: the radio chip's boosted receive gain
+    CTRL_SET_DUTY    = 15,  // u8 percent, 1..100: the most of the time the node may transmit; 100 = no limit
 };
 constexpr uint16_t CTRL_SET_VAL = 32;
 

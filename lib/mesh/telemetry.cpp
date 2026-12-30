@@ -19,9 +19,9 @@ uint16_t telem_build_query(node_id_t target, uint8_t* out, uint16_t cap) {
     return 17;
 }
 
-// Bytes after the neighbour list: the cell, the settings after it, the board and the noise.
+// Bytes after the neighbour list: the cell, the settings after it, the board, the noise and the duty.
 static uint16_t reply_tail(uint32_t cell, bool with_settings) {
-    if (with_settings) return CELL_BYTES + TELEM_SETTINGS_BYTES + TELEM_BOARD_BYTES + TELEM_NOISE_BYTES;
+    if (with_settings) return CELL_BYTES + TELEM_SETTINGS_BYTES + TELEM_BOARD_BYTES + TELEM_NOISE_BYTES + TELEM_DUTY_BYTES;
     return cell_ok(cell) ? CELL_BYTES : 0;
 }
 
@@ -82,9 +82,12 @@ uint16_t telem_build_reply(uint16_t mv, uint8_t pct_plus1, uint16_t uptime_min,
         put_u16(p, set->cut_mv); p += 2;
         put_u16(p, set->resume_mv); p += 2;
         put_u16(p, set->beacon_s); p += 2;
-        *p++ = set->sleep ? 1 : 0;
+        *p++ = (uint8_t)((set->sleep ? TELEM_SET_SLEEP : 0) | (set->no_relay ? TELEM_SET_NO_RELAY : 0) |
+                         (set->boost == TELEM_BOOST_ON ? TELEM_SET_BOOST_ON : 0) |
+                         (set->boost == TELEM_BOOST_OFF ? TELEM_SET_BOOST_OFF : 0));
         *p++ = set->board;
         *p++ = (uint8_t)set->noise;
+        *p++ = set->duty;
     } else if (cell_ok(cell)) {
         cell_write(p, cell);
     }
@@ -136,9 +139,14 @@ bool telem_parse(const uint8_t* msg, uint16_t len, TelemMsg* out) {
                     out->cut_mv    = get_u16(p); p += 2;
                     out->resume_mv = get_u16(p); p += 2;
                     out->beacon_s  = get_u16(p); p += 2;
-                    out->sleep     = (*p++ & 1) != 0;
+                    const uint8_t bits = *p++;
+                    out->sleep     = (bits & TELEM_SET_SLEEP) != 0;
+                    out->no_relay  = (bits & TELEM_SET_NO_RELAY) != 0;
+                    out->boost     = (bits & TELEM_SET_BOOST_ON) ? TELEM_BOOST_ON
+                                   : (bits & TELEM_SET_BOOST_OFF) ? TELEM_BOOST_OFF : TELEM_BOOST_UNSAID;
                     if ((uint16_t)(p - msg) + TELEM_BOARD_BYTES <= len) out->board = *p++;
-                    if ((uint16_t)(p - msg) + TELEM_NOISE_BYTES <= len) out->noise = (int8_t)*p;
+                    if ((uint16_t)(p - msg) + TELEM_NOISE_BYTES <= len) out->noise = (int8_t)*p++;
+                    if ((uint16_t)(p - msg) + TELEM_DUTY_BYTES <= len && *p <= 100) out->duty = *p;
                 }
             }
             return true;

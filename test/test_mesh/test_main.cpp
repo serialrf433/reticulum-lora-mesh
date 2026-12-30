@@ -94,6 +94,43 @@ static void test_line_topology() {
     TEST_ASSERT_TRUE(NB == A.next_hop(NB));   // direct neighbour
 }
 
+// A node told not to relay: its neighbours drop their routes through it at once and take
+// another way where there is one. It keeps its own routes, and relays again when told to.
+static void test_node_that_does_not_relay() {
+    Router A(NA), B(NB), C(NC), D(ND);
+    Sim sim; sim.nodes = {&A, &B, &C, &D};
+    bool d_on = false;
+    sim.q = [&d_on](node_id_t f, node_id_t t) -> float {
+        auto link = [&](node_id_t x, node_id_t y) { return (f == x && t == y) || (f == y && t == x); };
+        if (link(NA, NB) || link(NB, NC)) return 0.9f;
+        if (d_on && (link(NA, ND) || link(ND, NC))) return 0.5f;     // a second, poorer way
+        return 0.0f;
+    };
+    sim.converge({NA, NB, NC}, 8);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+
+    B.set_relay(false);
+    sim.round({NA, NB, NC});
+    TEST_ASSERT_TRUE(A.next_hop(NC).is_zero());        // one beacon is enough
+    TEST_ASSERT_TRUE(C.next_hop(NA).is_zero());
+    sim.converge({NA, NB, NC}, 8);
+    TEST_ASSERT_TRUE(A.next_hop(NC).is_zero());        // and it is not learned again
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));            // B itself is still reached
+    TEST_ASSERT_TRUE(NA == B.next_hop(NA));            // and B reaches its neighbours
+    TEST_ASSERT_TRUE(NC == B.next_hop(NC));
+
+    d_on = true;                                       // another relay appears: used, though poorer
+    sim.converge({NA, NB, NC, ND}, 12);
+    TEST_ASSERT_TRUE(ND == A.next_hop(NC));
+    TEST_ASSERT_TRUE(ND == C.next_hop(NA));
+    TEST_ASSERT_TRUE(ND == B.next_hop(ND) || NA == B.next_hop(ND) || NC == B.next_hop(ND));   // B learns of D for itself
+
+    B.set_relay(true);                                 // back on: the better way returns
+    sim.converge({NA, NB, NC, ND}, 12);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NB == C.next_hop(NA));
+}
+
 // --- routing: asymmetric ring, independent per-direction paths (Req 3) -----
 // Strong "clockwise" ring A->B->C->D->A; weak counter-clockwise. The best path
 // A->C must differ from the best path C->A.
@@ -691,6 +728,7 @@ int main(int, char**) {
     RUN_TEST(test_link_metric_monotonic_and_clamped);
     RUN_TEST(test_link_metric_ewma);
     RUN_TEST(test_line_topology);
+    RUN_TEST(test_node_that_does_not_relay);
     RUN_TEST(test_asymmetric_per_direction);
     RUN_TEST(test_reroute_on_relay_loss);
     RUN_TEST(test_blocked_link_forces_relay);

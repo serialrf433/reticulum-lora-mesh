@@ -140,6 +140,7 @@ static void test_reply_with_settings() {
     const uint16_t frame = 255 - 41;
     TelemSettings set; set.cut_mv = 3300; set.resume_mv = 3600; set.beacon_s = 120; set.sleep = true;
     set.board = BOARD_WHY_2025BADGE_ESP32C6; set.noise = -113;
+    set.no_relay = true; set.boost = TELEM_BOOST_OFF; set.duty = 25;
     uint8_t b[255]; TelemMsg m;
     for (uint32_t cell : { 0u, 0x80858694u }) {
         uint8_t k = telem_reply_room(fw, name, cell, frame, true);
@@ -157,6 +158,14 @@ static void test_reply_with_settings() {
         TEST_ASSERT_TRUE(m.sleep);
         TEST_ASSERT_EQUAL_UINT8(BOARD_WHY_2025BADGE_ESP32C6, m.board);
         TEST_ASSERT_EQUAL_INT8(-113, m.noise);
+        TEST_ASSERT_TRUE(m.no_relay);
+        TEST_ASSERT_EQUAL_UINT8(TELEM_BOOST_OFF, m.boost);
+        TEST_ASSERT_EQUAL_UINT8(25, m.duty);
+        // firmware from before the duty byte: the noise, and no duty
+        n = (uint16_t)(n - TELEM_DUTY_BYTES);
+        TEST_ASSERT_TRUE(telem_parse(b, n, &m));
+        TEST_ASSERT_EQUAL_INT8(-113, m.noise);
+        TEST_ASSERT_EQUAL_UINT8(0, m.duty);
         // firmware from before the noise byte
         n = (uint16_t)(n - TELEM_NOISE_BYTES);
         TEST_ASSERT_TRUE(telem_parse(b, n, &m));
@@ -183,6 +192,16 @@ static void test_reply_with_settings() {
     TEST_ASSERT_TRUE(telem_parse(b, n, &m));
     TEST_ASSERT_TRUE(m.has_settings);
     TEST_ASSERT_EQUAL_UINT16(0, m.cut_mv);
+    TEST_ASSERT_FALSE(m.sleep);
+    TEST_ASSERT_FALSE(m.no_relay);
+    TEST_ASSERT_EQUAL_UINT8(TELEM_BOOST_UNSAID, m.boost);
+    TEST_ASSERT_EQUAL_UINT8(0, m.duty);
+    // the receive gain, on
+    off.boost = TELEM_BOOST_ON; off.duty = 100;
+    n = telem_build_reply(1, 1, 1, 10, 9, 0, "x", "", nbrs, 1, 0, &off, b, sizeof(b));
+    TEST_ASSERT_TRUE(telem_parse(b, n, &m));
+    TEST_ASSERT_EQUAL_UINT8(TELEM_BOOST_ON, m.boost);
+    TEST_ASSERT_EQUAL_UINT8(100, m.duty);
     TEST_ASSERT_FALSE(m.sleep);
 }
 

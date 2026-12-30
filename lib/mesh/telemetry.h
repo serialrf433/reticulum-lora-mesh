@@ -19,7 +19,7 @@
 //   QUERY  : u8 kind=2 | id[16] target
 //   REPLY  : u8 kind=3 | u16 mv | u8 pct_plus1 | u16 uptime_min | i8 power_dbm | u8 sf |
 //            u8 flags | u8 fw_len | fw_len×char | u8 n_nbrs |
-//            n×{id[16], u8 q_rx, u8 q_tx, i8 snr, i16 rssi} [| cell[4] [| settings[7] [| u8 board [| i8 noise]]]]
+//            n×{id[16], u8 q_rx, u8 q_tx, i8 snr, i16 rssi} [| cell[4] [| settings[7] [| u8 board [| i8 noise [| u8 duty]]]]]
 // cell: where the node is, as a ~1 km map cell (cell.h). Left out when none is set and no
 //   settings follow; all zero = none. Firmware up to v0.18.0-78 ignores the extra bytes.
 // settings (since v0.19.0-6): u16 lowbatt cut-off mV (0 = off) | u16 resume mV | u16 beacon
@@ -28,6 +28,10 @@
 //   ignore the rest.
 // board (since v0.20.0-7): the board the firmware was built for (board_id.h). Older readers ignore it.
 // noise (since v0.22.0-3): what the radio hears with nothing on the air, dBm; 0 = not known. Same.
+// Since v0.26.0 the settings bits also say: bit1 = does not relay, bit2 = boosted receive gain
+//   on, bit3 = boosted receive gain off (neither = not said: older firmware, or a radio
+//   without it). And one more byte follows the noise: duty, the transmit limit in percent
+//   (100 = none; 0 or absent = not said).
 // flags bit0 = node is a companion (a phone or computer can attach: RNode mode or Bluetooth is
 //   on), otherwise a repeater. Up to v0.18.0-77 this bit was a "mobile" flag set by hand, so a
 //   reader also takes bit1 (Bluetooth on) for a companion.
@@ -84,6 +88,9 @@ struct TelemMsg {
     bool      sleep       = false; // REPLY — sleeps between radio events
     uint8_t   board       = 0;     // REPLY — BoardId (board_id.h), 0 = not said
     int8_t    noise       = 0;     // REPLY — dBm, 0 = not said
+    bool      no_relay    = false; // REPLY — does not pass on frames for others
+    uint8_t   boost       = 0;     // REPLY — boosted receive gain: TELEM_BOOST_*
+    uint8_t   duty        = 0;     // REPLY — transmit limit in percent, 0 = not said
 };
 
 // A node's settings for a REPLY (see the wire layout above).
@@ -92,10 +99,16 @@ struct TelemSettings {
     bool     sleep = false;
     uint8_t  board = 0;            // BoardId (board_id.h)
     int8_t   noise = 0;            // dBm, 0 = not known
+    bool     no_relay = false;
+    uint8_t  boost = 0;            // TELEM_BOOST_*
+    uint8_t  duty = 0;             // percent, 0 = not said
 };
+constexpr uint8_t TELEM_BOOST_UNSAID = 0, TELEM_BOOST_ON = 1, TELEM_BOOST_OFF = 2;
+constexpr uint8_t TELEM_SET_SLEEP = 0x01, TELEM_SET_NO_RELAY = 0x02, TELEM_SET_BOOST_ON = 0x04, TELEM_SET_BOOST_OFF = 0x08;
 constexpr uint8_t TELEM_SETTINGS_BYTES = 7;
 constexpr uint8_t TELEM_BOARD_BYTES    = 1;   // follows the settings
 constexpr uint8_t TELEM_NOISE_BYTES    = 1;   // follows the board
+constexpr uint8_t TELEM_DUTY_BYTES     = 1;   // follows the noise
 
 // Builders return bytes written, or 0 if `cap` is too small / args out of range.
 // `cell` is the location (cell.h) or 0 for none.

@@ -83,6 +83,13 @@ public:
         for (uint8_t i = 0; i < n && i < a.n_reports; i++) neighbors_.set_told(a.reports[i].id);
     }
 
+    // Relaying off: the announce names every route as unreachable, so neighbours take their
+    // routes through this node away at once and learn none (they keep the direct one, which
+    // they take from the beacon itself). The node still learns routes for its own traffic.
+    // Whoever holds the router must also refuse to pass frames on.
+    void set_relay(bool on) { relay_ = on; }
+    bool relay() const { return relay_; }
+
     // Age out dead neighbours and the routes that depended on them.
     void tick(uint32_t now_ms,
               uint32_t neighbor_timeout_ms = NEIGHBOR_TIMEOUT_MS,
@@ -141,6 +148,7 @@ private:
     RoutingTable  routes_;
     node_id_t     blocked_[MAX_BLOCKED] = {};
     uint8_t       n_blocked_ = 0;
+    bool          relay_ = true;
     uint32_t      period_ms_ = NEIGHBOR_TIMEOUT_MS / 9;   // the beacon period, from tick()
 };
 
