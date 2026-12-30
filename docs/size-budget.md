@@ -17,9 +17,9 @@ numbers here (+10%) to arm the check for that board.
 
 | env | flash budget (bytes) | RAM budget (bytes) | baseline flash | baseline RAM | baseline version |
 |---|---|---|---|---|---|
-| `rak-4631-nrf52840` | 356352 | 90112 | 290084 | 67020 | v0.15.0 |
-| `seeed-xiaowio-nrf52840` | 357376 | 91136 | 290556 | 67140 | v0.15.0 |
-| `generic-promicro-nrf52840` | 356352 | 91136 | 290244 | 67140 | v0.15.0 |
+| `rak-4631-nrf52840` | 360448 | 90112 | 290084 | 67020 | v0.15.0 |
+| `seeed-xiaowio-nrf52840` | 361472 | 91136 | 290556 | 67140 | v0.15.0 |
+| `generic-promicro-nrf52840` | 360448 | 91136 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
 | `heltec-t114-nrf52840` | 369664 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
@@ -163,5 +163,11 @@ Baselines were captured from the `main` CI build of v0.15.0
   (`rns_edge`: eight searches, 0.3 kB of RAM, 1 kB of code) put two of the nRF52 boards 640 and
   1068 bytes over, left the third 56 bytes, and put the ESP32-S3 board 188 bytes over. The
   nRF52 boards use 43% of chip flash; the hard limit is the 393216-byte loader slot.
+- 2026-12: flash budgets raised by 4 KiB on the same three nRF52 boards (`rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` 356352 -> 360448, `seeed-xiaowio-nrf52840` 357376 -> 361472),
+  baselines unchanged. The ping (`PKT_PING`, `lib/mesh/ping.h`: the route to a node and back, hop
+  by hop) costs about 3.5 kB of code and 0.1 kB of RAM. It put `generic-promicro-nrf52840` 508
+  bytes over and left the other two 88 and 1416 bytes. The loader slot is 393216 bytes, so about
+  36 kB remain on these boards.
 - 2026-12: `bq-stationg2-esp32s3` added (B&Q Station G2), with the screen library: 733673 flash,
   106140 RAM. Budgets as for the Heltec V3.

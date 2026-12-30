@@ -145,6 +145,9 @@ jobs:
       - name: The single ESP32 file
         working-directory: scripts
         run: python -m unittest test_full_image -v
+      - name: Drive-test script (reading ping results)
+        working-directory: scripts
+        run: python -m unittest test_drive_ping -v
 
   # The web page in a real browser against a simulated mesh (test_web/). The page is only
   # published if these pass.
