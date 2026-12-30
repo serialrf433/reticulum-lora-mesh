@@ -51,6 +51,7 @@
 #include "fwxfer.h"
 #include "ping.h"
 #include "duty.h"
+#include "settings.h"
 #ifdef AGN_APP
 #include "builtin_app.h"
 #endif
@@ -351,13 +352,13 @@ static void rxb_load() {
     f.close();
     if (n == (int)sizeof(rec) && rec.magic == RXB_MAGIC) radio.set_rx_boost(rec.on != 0);
 }
-static void rxb_save(bool on) {
+static __attribute__((noinline)) void rxb_save(bool on) {
     RxbStore want; want.magic = RXB_MAGIC; want.on = on ? 1 : 0;
     store_save(RXB_PATH, &want, sizeof(want));
 }
 // Set the boosted receive gain: 0 = off, 1 = on, 2 = the board's default (and forget the choice).
 // False where the radio chip has none.
-static bool rxb_set(uint8_t how) {
+static __attribute__((noinline)) bool rxb_set(uint8_t how) {
 #if defined(AGN_RADIO_SX1276)
     (void)how; return false;
 #else
@@ -392,7 +393,7 @@ static void opt_load() {
     relay_on = rec.relay != 0;
     duty.set(rec.duty, millis());
 }
-static void opt_save() {
+static __attribute__((noinline)) void opt_save() {
     OptStore want; want.magic = OPT_MAGIC; want.relay = relay_on ? 1 : 0; want.duty = duty.percent();
     store_save(OPT_PATH, &want, sizeof(want));
 }
@@ -411,7 +412,7 @@ static const char* rxb_line(char* l, size_t cap) {
     return l;
 }
 
-static void rf_save(const RadioCfg& c) {
+static __attribute__((noinline)) void rf_save(const RadioCfg& c) {
     RfStore want; want.magic = RF_MAGIC; want.cfg = c;
     store_save(RF_PATH, &want, sizeof(want));
 }
@@ -594,7 +595,7 @@ static void node_cfg_load() {
         rec.name[AGN_NAME_MAX] = 0; strncpy(node_name, rec.name, AGN_NAME_MAX); node_name[AGN_NAME_MAX] = 0;
     }
 }
-static void node_cfg_save() {
+static __attribute__((noinline)) void node_cfg_save() {
     NodeStore want = {}; want.magic = NODE_MAGIC;
     strncpy(want.name, node_name, AGN_NAME_MAX); want.name[AGN_NAME_MAX] = 0;
     store_save(NODE_PATH, &want, sizeof(want));
@@ -637,14 +638,14 @@ static void pwr_cfg_load() {
         pwr_sleep = rec.sleep != 0; pwr_cut_mv = rec.cut_mv; pwr_resume_mv = rec.resume_mv;
     }
 }
-static void pwr_cfg_save() {
+static __attribute__((noinline)) void pwr_cfg_save() {
     PwrStore want; want.magic = PWR_MAGIC; want.sleep = pwr_sleep ? 1 : 0;
     want.cut_mv = pwr_cut_mv; want.resume_mv = pwr_resume_mv;
     store_save(PWR_PATH, &want, sizeof(want));
 }
 // Accepts 0 (off) or a cut-off of 2800..4000 mV; a missing or too-close resume level is
 // set to the cut-off plus 300 mV. Returns false if the cut-off is out of range.
-static bool pwr_set_lowbatt(uint16_t cut, uint16_t resume) {
+static __attribute__((noinline)) bool pwr_set_lowbatt(uint16_t cut, uint16_t resume) {
     if (cut == 0) { pwr_cut_mv = 0; pwr_resume_mv = 0; return true; }
     if (cut < 2800 || cut > 4000) return false;
     if (resume < cut + PWR_MIN_GAP_MV) resume = (uint16_t)(cut + 300);
@@ -667,7 +668,7 @@ static void loc_cfg_load() {
     f.close();
     if (n == (int)sizeof(rec) && rec.magic == LOC_MAGIC && mesh::cell_ok(rec.cell)) my_cell = rec.cell;
 }
-static void loc_set(uint32_t cell) {
+static __attribute__((noinline)) void loc_set(uint32_t cell) {
     if (cell == my_cell) return;
     my_cell = cell; cell_changed = true;
     LocStore want; want.magic = LOC_MAGIC; want.cell = cell;
@@ -1206,7 +1207,7 @@ static void net_cfg_load() {
     f.close();
     if (n == (int)sizeof(rec) && rec.magic == NET_MAGIC) net_beacon_cfg = rec.beacon_ms;
 }
-static void net_cfg_save() {
+static __attribute__((noinline)) void net_cfg_save() {
     NetStore want; want.magic = NET_MAGIC; want.beacon_ms = net_beacon_cfg;
     store_save(NET_PATH, &want, sizeof(want));
 }
@@ -2046,7 +2047,7 @@ static void ctrl_cfg_load() {
         ctrl_have_key = true;
     }
 }
-static void ctrl_cfg_save() {
+static __attribute__((noinline)) void ctrl_cfg_save() {
     CtrlStore want; want.magic = CTRL_MAGIC;
     memcpy(want.pubkey, ctrl_pubkey, 32); want.counter = ctrl_counter;
     store_save(CTRL_PATH, &want, sizeof(want));
@@ -2079,6 +2080,89 @@ static void ctrl_heartbeat_sweep() {
     ctrl_power_managed = false;   // disarm until the controller returns
 }
 
+// ---- The settings table (lib/mesh/settings.h) ----
+// One row per setting a signed command can change. A flag or a number also gets its console
+// command (`<name> [<value>]`) and its place in a status reply from the row alone; to add
+// one, write its two functions and its row, and give it a key in control.h.
+static bool set_reboot(const uint8_t*) { reboot_at = millis() + 3000; return true; }   // after the ACK has drained
+static bool set_name(const uint8_t* v) {
+    uint8_t n = 0;
+    while (n < AGN_NAME_MAX && v[n]) { if (v[n] < 0x20 || v[n] == 0x7F) return false; n++; }
+    memcpy(node_name, v, n); node_name[n] = 0;
+    node_cfg_save(); ble_rename();
+    return true;
+}
+static bool set_beacon(const uint8_t* v) {
+    const uint16_t s = (uint16_t)(v[0] | (v[1] << 8));
+    if (s != 0 && s < 5) return false;           // 0 = automatic, else 5..600
+    net_beacon_cfg = (uint32_t)s * 1000; net_cfg_save();
+    return true;
+}
+static bool set_sleep(const uint8_t* v) { pwr_sleep = v[0] != 0; pwr_cfg_save(); return true; }
+static bool set_lowbatt(const uint8_t* v) {
+    if (!pwr_set_lowbatt((uint16_t)(v[0] | (v[1] << 8)), (uint16_t)(v[2] | (v[3] << 8)))) return false;
+    pwr_cfg_save();
+    return true;
+}
+static bool set_battcal(const uint8_t* v) { return batt_calibrate((uint16_t)(v[0] | (v[1] << 8))); }
+// Saves the power the node runs at now, so it survives a restart. It names that power and is
+// refused for any other, and while a lowered power is still on its 60 s trial: only a power
+// the controller has reached the node at can be saved.
+static bool set_power(const uint8_t* v) {
+    if (ctrl_revert_ms || (int8_t)v[0] != radio.config().power_dbm) return false;
+    rf_save(radio.config());
+    ctrl_power_managed = false;                  // saved = running: nothing to fall back to
+    return true;
+}
+// Signed by the key it replaces. All-zero is refused: it would lock the node to a key nobody holds.
+static bool set_ctrlkey(const uint8_t* v) {
+    bool zero = true;
+    for (uint8_t i = 0; i < 32; i++) if (v[i]) zero = false;
+    if (zero) return false;
+    memcpy(ctrl_pubkey, v, 32); ctrl_cfg_save();
+    return true;
+}
+static bool set_loc(const uint8_t* v) {
+    const bool none = !v[0] && !v[1] && !v[2] && !v[3];
+    const uint32_t c = mesh::cell_read(v);
+    if (!none && !c) return false;
+    loc_set(c);
+    return true;
+}
+static bool set_relay(const uint8_t* v)   { relay_on = v[0] != 0; opt_save(); return true; }
+static bool set_rxboost(const uint8_t* v) { return rxb_set(v[0]); }
+static bool set_duty(const uint8_t* v)    { if (!duty.set(v[0], millis())) return false; opt_save(); return true; }
+static int32_t now_relay()   { return relay_on ? 1 : 0; }
+static int32_t now_duty()    { return duty.percent(); }
+static int32_t now_rxboost() {
+#if defined(AGN_RADIO_SX1276)
+    return mesh::SET_UNSAID;                     // this radio chip has none
+#else
+    return radio.rx_boost() ? 1 : 0;
+#endif
+}
+static const mesh::Setting SETTINGS[] = {
+    // key, kind, bytes, name, lo, hi, apply, now, help
+    { mesh::CTRL_SET_REBOOT, mesh::SET_ACTION, 0, "reboot", 0, 0, set_reboot,  nullptr,     nullptr },
+    { mesh::CTRL_SET_NAME, mesh::SET_OTHER, 0, "name", 0, 0, set_name,    nullptr,     nullptr },
+    { mesh::CTRL_SET_BEACON, mesh::SET_NUMBER, 2, "beacon", 0, 600, set_beacon,  nullptr,     nullptr },
+    { mesh::CTRL_SET_SLEEP, mesh::SET_FLAG, 1, "sleep", 0, 1, set_sleep,   nullptr,     nullptr },
+    { mesh::CTRL_SET_LOWBATT, mesh::SET_OTHER, 0, "lowbatt", 0, 0, set_lowbatt, nullptr,     nullptr },
+    { mesh::CTRL_SET_CTRLKEY, mesh::SET_OTHER, 0, "ctrlkey", 0, 0, set_ctrlkey, nullptr,     nullptr },
+#ifdef AGN_FW_LOADER
+    { mesh::CTRL_SET_FW, mesh::SET_OTHER, 0, "fw", 0, 0, fwx_manifest, nullptr,    nullptr },
+    { mesh::CTRL_SET_FWGO, mesh::SET_OTHER, 0, "fwgo", 0, 0, fwx_go,      nullptr,     nullptr },
+#endif
+    { mesh::CTRL_SET_LOC, mesh::SET_OTHER, 0, "loc", 0, 0, set_loc,     nullptr,     nullptr },
+    { mesh::CTRL_SET_BATTCAL, mesh::SET_NUMBER, 2, "battcal", 0, 65535, set_battcal, nullptr,   nullptr },
+    { mesh::CTRL_SET_POWER, mesh::SET_OTHER, 0, "power", 0, 0, set_power,   nullptr,     nullptr },
+    // Since v0.26.0. These are reported in the settings list of a status reply.
+    { mesh::CTRL_SET_RELAY, mesh::SET_FLAG, 1, "relay", 0, 1, set_relay,   now_relay,   "relay [on|off]   (pass on frames for other nodes; off for a node that moves; saved)" },
+    { mesh::CTRL_SET_RXBOOST, mesh::SET_NUMBER, 1, "rxboost", 0, 2, set_rxboost, now_rxboost, nullptr },
+    { mesh::CTRL_SET_DUTY, mesh::SET_NUMBER, 1, "duty", 1, 100, set_duty,    now_duty,    "duty [<1-100>]   (the most of the time the node may transmit, percent; 100 = no limit; saved)" },
+};
+static const uint8_t N_SETTINGS = sizeof(SETTINGS) / sizeof(SETTINGS[0]);
+
 // Apply a signature-verified command and ack the controller. reply_to==my_id
 // means a local self-loopback (ack goes to the console, not the air).
 static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
@@ -2093,75 +2177,9 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
         if (an) send_loc_unicast(reply_to, a, an, PKT_CONTROL);
     };
     if (m.cmd == mesh::CTRL_SET) {
-        // One persisted setting. ACK: applied = the key, provisional = 0. A value the node
-        // will not accept is logged and not acknowledged, like any other refusal.
-        const uint8_t* v = m.val;
-        uint16_t u0 = (uint16_t)(v[0] | (v[1] << 8)), u1 = (uint16_t)(v[2] | (v[3] << 8));
-        bool ok = true;
-        switch (m.key) {
-        case mesh::CTRL_SET_REBOOT:
-            reboot_at = millis() + 3000;         // after the ACK has drained
-            break;
-        case mesh::CTRL_SET_NAME: {
-            uint8_t n = 0;
-            while (n < AGN_NAME_MAX && v[n]) { if (v[n] < 0x20 || v[n] == 0x7F) ok = false; n++; }
-            if (!ok) break;
-            memcpy(node_name, v, n); node_name[n] = 0;
-            node_cfg_save(); ble_rename();
-            break; }
-        case mesh::CTRL_SET_BEACON:
-            if (u0 != 0 && (u0 < 5 || u0 > 600)) { ok = false; break; }
-            net_beacon_cfg = (uint32_t)u0 * 1000; net_cfg_save();
-            break;
-        case mesh::CTRL_SET_SLEEP:
-            pwr_sleep = v[0] != 0; pwr_cfg_save();
-            break;
-        case mesh::CTRL_SET_LOWBATT:
-            ok = pwr_set_lowbatt(u0, u1);
-            if (ok) pwr_cfg_save();
-            break;
-        case mesh::CTRL_SET_BATTCAL:
-            ok = batt_calibrate(u0);
-            break;
-        case mesh::CTRL_SET_POWER:
-            // Saves the power the node runs at now, so it survives a restart. It names that
-            // power and is refused for any other, and while a lowered power is still on its
-            // 60 s trial: only a power the controller has reached the node at can be saved.
-            if (ctrl_revert_ms || (int8_t)v[0] != radio.config().power_dbm) { ok = false; break; }
-            rf_save(radio.config());
-            ctrl_power_managed = false;          // saved = running: nothing to fall back to
-            break;
-        case mesh::CTRL_SET_RELAY:
-            if (v[0] > 1) { ok = false; break; }
-            relay_on = v[0] != 0; opt_save();
-            break;
-        case mesh::CTRL_SET_RXBOOST:
-            ok = rxb_set(v[0]);
-            break;
-        case mesh::CTRL_SET_DUTY:
-            ok = duty.set(v[0], millis());
-            if (ok) opt_save();
-            break;
-        case mesh::CTRL_SET_CTRLKEY: {
-            // Signed by the key it replaces. All-zero is refused: it would lock the node
-            // to a key nobody holds.
-            bool zero = true;
-            for (uint8_t i = 0; i < 32; i++) if (v[i]) zero = false;
-            if (zero) { ok = false; break; }
-            memcpy(ctrl_pubkey, v, 32); ctrl_cfg_save();
-            break; }
-        case mesh::CTRL_SET_LOC: {
-            bool none = !v[0] && !v[1] && !v[2] && !v[3];
-            uint32_t c = mesh::cell_read(v);
-            ok = none || c;
-            if (ok) loc_set(c);
-            break; }
-#ifdef AGN_FW_LOADER
-        case mesh::CTRL_SET_FW:   ok = fwx_manifest(v); break;
-        case mesh::CTRL_SET_FWGO: ok = fwx_go(v);       break;
-#endif
-        default: ok = false;
-        }
+        // One persisted setting (the table above). ACK: applied = the key, provisional = 0.
+        // A value the node will not accept is logged and not acknowledged, like any other refusal.
+        const bool ok = mesh::setting_apply(mesh::setting_by_key(SETTINGS, N_SETTINGS, m.key), m.val);
         snprintf(line, sizeof(line), "[ctrl] SET key=%u %s (counter=%lu)", (unsigned)m.key,
                  ok ? "applied" : "REFUSED", (unsigned long)m.counter);
         g_con->println(line);
@@ -2387,7 +2405,7 @@ static void telem_print_status(node_id_t origin, const mesh::TelemMsg& m) {
     if (ble_connected && !ble_rnode_on()) bleuart.println(line);
 #endif
     Serial.println(line);
-    if (m.has_settings) {   // `[set] <id> lowbatt=<cut>/<resume>|off beacon=<s>|auto sleep=0|1 [board=<name>|#<number>] [noise=<dBm>] [relay=0|1 duty=<percent>] [rxboost=0|1]`
+    if (m.has_settings) {   // `[set] <id> lowbatt=<cut>/<resume>|off beacon=<s>|auto sleep=0|1 [board=<name>|#<number>] [noise=<dBm>] [<name>=<value> …]` (the last from the settings list: relay, rxboost, duty, …)
         char lb[16], bc[8];
         if (m.cut_mv) snprintf(lb, sizeof(lb), "%u/%u", (unsigned)m.cut_mv, (unsigned)m.resume_mv);
         else snprintf(lb, sizeof(lb), "off");
@@ -2400,8 +2418,10 @@ static void telem_print_status(node_id_t origin, const mesh::TelemMsg& m) {
             else snprintf(line + k, sizeof(line) - k, " board=#%u", (unsigned)m.board);
         }
         if (m.noise) { size_t k = strlen(line); snprintf(line + k, sizeof(line) - k, " noise=%d", (int)m.noise); }
-        if (m.duty)  { size_t k = strlen(line); snprintf(line + k, sizeof(line) - k, " relay=%u duty=%u", m.no_relay ? 0u : 1u, (unsigned)m.duty); }
-        if (m.boost) { size_t k = strlen(line); snprintf(line + k, sizeof(line) - k, " rxboost=%u", m.boost == mesh::TELEM_BOOST_ON ? 1u : 0u); }
+        if (m.list_len) {   // every setting since v0.26.0, by name; one this firmware does not know as k<key>=<hex>
+            size_t k = strlen(line);
+            mesh::settings_list_text(SETTINGS, N_SETTINGS, m.list, m.list_len, line + k, (uint16_t)(sizeof(line) - k));
+        }
 #ifdef AGN_BLE
         if (ble_connected && !ble_rnode_on()) bleuart.println(line);
 #endif
@@ -2467,8 +2487,10 @@ static void on_telem_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, 
                 mesh::TelemNbr nbrs[mesh::TELEM_NBR_MAX];
                 uint8_t nn = 0;
                 // One frame: a reply that does not fit is never sent, so list what fits.
+                uint8_t slist[mesh::SET_LIST_MAX];  // the settings a reply names one by one (settings.h)
+                const uint8_t slen = (uint8_t)mesh::settings_list(SETTINGS, N_SETTINGS, slist, sizeof(slist));
                 const uint8_t room = mesh::telem_reply_room(AGN_FW_VERSION, node_name, my_cell,
-                                                            MAX_PAYLOAD - HEADER_BYTES, true);
+                                                            MAX_PAYLOAD - HEADER_BYTES, true, slen);
                 if (router) {
                     const mesh::NeighborTable& nt = router->neighbors();
                     for (uint8_t i = 0; i < mesh::MAX_NEIGHBORS && nn < room; i++) {
@@ -2497,10 +2519,7 @@ static void on_telem_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, 
                 set.cut_mv = pwr_cut_mv; set.resume_mv = pwr_resume_mv;
                 set.beacon_s = (uint16_t)(net_beacon_cfg / 1000); set.sleep = pwr_sleep;
                 set.board = AGN_BOARD_ID; set.noise = radio.noise_dbm();
-                set.no_relay = !relay_on; set.duty = duty.percent();
-#if !defined(AGN_RADIO_SX1276)
-                set.boost = radio.rx_boost() ? mesh::TELEM_BOOST_ON : mesh::TELEM_BOOST_OFF;
-#endif
+                set.list = slist; set.list_len = slen;
                 uint16_t rlen = mesh::telem_build_reply(batt_last_mv, pp1,
                         (uint16_t)((millis() - boot_ms) / 60000u),
                         radio.config().power_dbm, radio.config().sf, flags, AGN_FW_VERSION,
@@ -4170,20 +4189,6 @@ static void handle_command(char* line) {
         if (a) rxb_set(def ? 2 : on ? 1 : 0);
 #endif
         char m[80]; Serial.println(rxb_line(m, sizeof(m)));
-    } else if (!strcmp(cmd, "relay")) {        // relay [on|off]: pass on frames for other nodes
-        char* a = strtok(nullptr, " ");
-        const bool on = a && !strcmp(a, "on"), off = a && !strcmp(a, "off");
-        if (a && !on && !off) { Serial.println("usage: relay [on|off]"); return; }
-        if (a) { relay_on = on; opt_save(); }
-        char m[96]; Serial.println(opt_line(m, sizeof(m)));
-    } else if (!strcmp(cmd, "duty")) {         // duty [<percent>]: the most of the time the node may transmit
-        char* a = strtok(nullptr, " ");
-        if (a) {
-            long v = strtol(a, nullptr, 10);
-            if (v < 1 || v > 100 || !duty.set((uint8_t)v, millis())) { Serial.println("usage: duty [<1-100>]   (100 = no limit)"); return; }
-            opt_save();
-        }
-        char m[96]; Serial.println(opt_line(m, sizeof(m)));
     } else if (!strcmp(cmd, "cad")) {          // cad [on|off] — CSMA listen-before-talk
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "on"))  radio.set_cad(true);
@@ -4259,13 +4264,22 @@ static void handle_command(char* line) {
         Serial.println("rf [show] | rf <freq|bw|sf|cr|power|sync|preamble> <val> | rf apply | rf revert | rf default");
         Serial.println("agc [on|off|reset]   (receiver reset every 5 min; noise in dBm)");
         Serial.println("rxboost [on|off|default]   (the radio chip's boosted receive gain; saved)");
-        Serial.println("relay [on|off]   (pass on frames for other nodes; off for a node that moves; saved)");
-        Serial.println("duty [<1-100>]   (the most of the time the node may transmit, percent; 100 = no limit; saved)");
+        for (uint8_t i = 0; i < N_SETTINGS; i++) if (SETTINGS[i].help) Serial.println(SETTINGS[i].help);
         Serial.println("cad [on|off]   (CSMA listen-before-talk; counters in `info`)");
         Serial.println("register <idhex> | resolve <idhex> | dirdump | nbrdump | batt [cal <mV>] | net [beacon <s>|auto] | loc [<cell>|off] | trace [on|off] | status <id> | ping [<id>] | battdump | kiss [<id>|off] | pub | anndump | ctrlkey [<64hex>|clear] | ctrlsend <hex>");
 #ifdef AGN_BLE
         Serial.println("ble [on|off|unbond] | blepin [random|<6 digits>] | bletest <size> [count]");
 #endif
+    } else if (const mesh::Setting* st = mesh::setting_by_name(SETTINGS, N_SETTINGS, cmd)) {
+        // A setting with no command of its own above: `<name>` shows it, `<name> <value>` sets it,
+        // through the same check as a signed command (settings.h).
+        char* a = strtok(nullptr, " ");
+        uint8_t v[mesh::SET_VALUE_BYTES];
+        char m[96];
+        if (!st->help) { Serial.print("unknown cmd: "); Serial.println(cmd); return; }
+        if (a && !(mesh::setting_from_text(*st, a, v) && mesh::setting_apply(st, v))) { Serial.print("usage: "); Serial.println(st->help); return; }
+        if (st->key == mesh::CTRL_SET_RELAY || st->key == mesh::CTRL_SET_DUTY) Serial.println(opt_line(m, sizeof(m)));
+        else if (st->now) { snprintf(m, sizeof(m), "%s %ld", st->name, (long)st->now()); Serial.println(m); }
     } else {
         Serial.print("unknown cmd: "); Serial.println(cmd);
     }
