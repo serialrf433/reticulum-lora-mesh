@@ -189,6 +189,28 @@ const tests = {
   },
 
   // ---- settings ----
+  async 'relay, transmit limit and receive gain: shown and sent on firmware that has them'() {
+    const m = F.mesh(); m.nodes[NEAR].status.settings = F.settings({ lowbatt: [3400, 3750], beacon_s: 30, sleep: true, relay: false, duty: 25, rxboost: true });
+    await fresh({ snap: m }); await pickNode(NEAR);
+    assert.deepEqual(await ev(`['s-relay', 's-duty', 's-rxboost'].map(i => document.getElementById(i).value)`), ['0', '25', 'on']);
+    assert.match(await text('#settings'), /Now: off\. Turn it off on a node that moves/); assert.match(await text('#settings'), /Now: 25 % of the time/);
+    await ev(`document.getElementById('s-relay').value = '1'`); await click('[data-send=relay]');
+    await type('#s-duty', '10'); await click('[data-send=duty]');
+    await ev(`document.getElementById('s-rxboost').value = 'default'`); await click('[data-send=rxboost]');
+    await type('#s-duty', '0'); await click('[data-send=duty]'); assert.match(await text('#setmsg'), /1 to 100/);
+    assert.deepEqual((await calls('node_command')).map(c => [c.what, c.value]), [['relay', true], ['duty', 10], ['rxboost', 'default']]);
+  },
+  async 'relay, transmit limit and receive gain: off for a node that does not report them'() {
+    await fresh(); await pickNode(NEAR);                     // firmware before 0.26.0
+    assert.deepEqual(await ev(`['relay', 'duty', 'rxboost'].map(w => document.querySelector('[data-send=' + w + ']').disabled)`), [true, true, true]);
+    assert.match(await text('#settings'), /firmware before v0\.26\.0/);
+    assert.equal(await ev(`document.querySelector('[data-send=sleep]').disabled`), false);
+    // a radio chip without the boost: the other two work
+    const m = F.mesh(); m.nodes[NEAR].status.settings = F.settings({ relay: true, duty: 100, rxboost: null });
+    await fresh({ snap: m }); await pickNode(NEAR);
+    assert.deepEqual(await ev(`['relay', 'duty', 'rxboost'].map(w => document.querySelector('[data-send=' + w + ']').disabled)`), [false, false, true]);
+    assert.match(await text('#settings'), /radio has none/); assert.match(await text('#settings'), /Now: none\./);
+  },
   async 'settings show what the node reports, and are sent as typed'() {
     await fresh(); await pickNode(NEAR);
     assert.deepEqual(await ev(`['s-cut', 's-res', 's-beacon', 's-sleep'].map(i => document.getElementById(i).value)`), ['3400', '3750', '30', '1']);

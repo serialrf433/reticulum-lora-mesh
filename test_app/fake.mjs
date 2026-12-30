@@ -9,7 +9,7 @@ const like = (file, struct, defaults) => { const f = fields(file, struct);
   return o => check({ ...defaults, ...o }); };
 const now = () => Math.floor(Date.now() / 1000);
 export const nbr = like('console.rs', 'Neighbor', { id: '', q_rx: 100, q_tx: 95, rssi: -60, snr: 11, age_s: null });
-export const settings = like('console.rs', 'Settings', { lowbatt: [0, 0], beacon_s: 0, sleep: false });
+export const settings = like('console.rs', 'Settings', { lowbatt: [0, 0], beacon_s: 0, sleep: false, relay: null, duty: null, rxboost: null });
 export const status = like('console.rs', 'RemoteStatus', { id: '', fw: '0.20.0', up_min: 500, sf: 7, power_dbm: 20, noise_dbm: null, batt_mv: 3900, batt_pct: 70, role: 'repeater', ble: false, name: null, cell: null, settings: null, board: null, nbrs: [] });
 export const pending = like('gateway.rs', 'Pending', { what: 'Name', value: 'x', cmd: 7, counter: 1, sent_ts: 0, flooded: true, dbm: null, keep: false, db_row: 1 });
 export const outcome = like('gateway.rs', 'Outcome', { what: 'Name', value: 'x', result: 'applied', note: null, ts: 0, confirm_until: null, dbm: null });
@@ -30,7 +30,7 @@ export const port = like('serial.rs', 'PortInfo', { name: 'COM7', label: 'USB Se
 export const ble = like('ble.rs', 'BleNode', { address: 'AA:BB:CC:DD:EE:FF', name: 'RLM-Attic', rssi: -60, paired: true });
 export const radio = like('console.rs', 'Radio', { freq_hz: 906625000, bw_hz: 62500, sf: 7, cr: 5, power_dbm: 20, sync: '0x4D', preamble: 16 });
 export const info = like('console.rs', 'NodeInfo', { id: NEW, fw: '0.20.0', built: 'Dec 24', board: 'heltec-v3-esp32s3', noise_dbm: null, name: 'Attic', role: 'repeater', neighbors: 1, routes: 3, blocked: [], cell: null, batt_mv: 4000, batt_pct: 80, batt_note: null,
-  sleep: false, lowbatt: [3300, 3600], radio_restarts: 0, arq_dropped: 0, nbrs: [nbr({ id: GW })], rf: radio(), routes_to: [] });
+  sleep: false, lowbatt: [3300, 3600], relay: null, duty: null, rxboost: null, radio_restarts: 0, arq_dropped: 0, nbrs: [nbr({ id: GW })], rf: radio(), routes_to: [] });
 export const conf = like('settings.rs', 'Settings', { reconnect: true, gateway: null, notify: true, alert_silent: true, silent_min: 30, alert_batt: true, batt_pct: 20, alert_noise: true, noise_db: 10, background: false, update_check: true, theme: 'system' });
 export const alert = like('db.rs', 'Alert', { ts: 0, id: NEAR, kind: 'silent', text: '', over_ts: null });
 export const update = like('update.rs', 'Update', { version: '9.9.9', url: 'https://github.com/thatSFguy/reticulum-lora-mesh/releases/tag/app-v9.9.9' });

@@ -24,6 +24,10 @@ pub const SET_LOC: u8 = 10;
 pub const SET_BATTCAL: u8 = 11;
 /// Save the power the node runs at now. From firmware 0.24.3; an older node does not confirm it
 pub const SET_POWER: u8 = 12;
+/// Relay on/off, boosted receive gain, transmit limit. From firmware 0.26.0; an older node does not confirm them
+pub const SET_RELAY: u8 = 13;
+pub const SET_RXBOOST: u8 = 14;
+pub const SET_DUTY: u8 = 15;
 /// Firmware update: the manifest (size | blake2b-224) and the install (the hash), `lib/mesh/control.h`
 pub const SET_FW: u8 = 8;
 pub const SET_FWGO: u8 = 9;
@@ -114,6 +118,21 @@ pub fn bool_value(on: bool) -> [u8; 32] {
     let mut v = [0u8; 32];
     v[0] = on as u8;
     v
+}
+
+/// Boosted receive gain: "off", "on" or "default" (the board's own).
+pub fn rxboost_value(how: &str) -> Result<[u8; 32], String> {
+    let mut v = [0u8; 32];
+    v[0] = match how { "off" => 0, "on" => 1, "default" => 2, _ => return Err("Receive gain: on, off or default".into()) };
+    Ok(v)
+}
+
+/// Transmit limit in percent of the time, 1 to 100; 100 = none.
+pub fn duty_value(percent: u32) -> Result<[u8; 32], String> {
+    if !(1..=100).contains(&percent) { return Err("The transmit limit is 1 to 100 %".into()); }
+    let mut v = [0u8; 32];
+    v[0] = percent as u8;
+    Ok(v)
 }
 
 /// Low-battery cut-off and resume, mV. (0, 0) = off. Resume 0 lets the node pick (cut-off + 150).

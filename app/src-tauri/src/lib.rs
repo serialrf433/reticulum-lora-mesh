@@ -544,7 +544,7 @@ fn node_approve(app: tauri::AppHandle, state: State<'_, AppState>, id: String, a
 }
 
 /// Send one signed command to one node. `what`: name, power, confirm, beacon, sleep, lowbatt,
-/// battcal, loc, ble, reboot. `value` as the form gives it.
+/// battcal, loc, relay, rxboost, duty, ble, reboot. `value` as the form gives it.
 #[tauri::command]
 fn node_command(app: tauri::AppHandle, state: State<'_, AppState>, id: String, what: String, value: serde_json::Value) -> Result<(), String> {
     let gw = state.gw.lock().unwrap();
@@ -564,6 +564,9 @@ fn node_command(app: tauri::AppHandle, state: State<'_, AppState>, id: String, w
         "confirm" => { let d = n(&value).ok_or("Power in dBm")? as i32; ("Keep transmit power", format!("{d} dBm"), Build::Confirm(d)) }
         "beacon" => { let v = n(&value).unwrap_or(0) as u32; ("Beacon interval", if v == 0 { "automatic".into() } else { format!("{v} s") }, Build::Set(sign::SET_BEACON, sign::beacon_value(v)?)) }
         "sleep" => { let on = value.as_bool().unwrap_or(false); ("Sleep between radio events", if on { "on" } else { "off" }.into(), Build::Set(sign::SET_SLEEP, sign::bool_value(on))) }
+        "relay" => { let on = value.as_bool().unwrap_or(true); ("Relay for other nodes", if on { "on" } else { "off" }.into(), Build::Set(sign::SET_RELAY, sign::bool_value(on))) }
+        "rxboost" => { let v = s(&value); ("Receive gain boost", if v == "default" { "the board's default".into() } else { v.clone() }, Build::Set(sign::SET_RXBOOST, sign::rxboost_value(&v)?)) }
+        "duty" => { let p = n(&value).and_then(|v| u32::try_from(v).ok()).unwrap_or(0); ("Transmit limit", if p == 100 { "none".into() } else { format!("{p} %") }, Build::Set(sign::SET_DUTY, sign::duty_value(p)?)) }
         "lowbatt" => {
             let cut = n(&value["cutoff"]).unwrap_or(0) as u32;
             let res = n(&value["resume"]).unwrap_or(0) as u32;

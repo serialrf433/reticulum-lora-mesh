@@ -32,6 +32,10 @@ pub struct NodeInfo {
     pub sleep: Option<bool>,
     /// Low-battery cut-off and resume, mV; (0, 0) = off
     pub lowbatt: Option<(u32, u32)>,
+    /// Relays for others; transmit limit in percent; boosted receive gain (firmware 0.26.0 on)
+    pub relay: Option<bool>,
+    pub duty: Option<u32>,
+    pub rxboost: Option<bool>,
     /// How often the radio chip had to be restarted since the node started
     pub radio_restarts: Option<u32>,
     /// Packets given up on after all retries, since the node started
@@ -147,6 +151,14 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
                 let mut p = v.trim_end_matches("mV").split('/');
                 Some((p.next()?.parse().ok()?, p.next()?.parse().ok()?))
             });
+        } else if let Some(rest) = t.strip_prefix("relay ") {
+            // `relay on|off refused=N  duty N% [(no limit)] waits=N`
+            n.relay = match rest.split_whitespace().next() { Some("on") => Some(true), Some("off") => Some(false), _ => None };
+            n.duty = rest.split_whitespace().skip_while(|w| *w != "duty").nth(1)
+                .and_then(|w| w.trim_end_matches('%').parse().ok()).filter(|d| (1..=100).contains(d));
+        } else if let Some(rest) = t.strip_prefix("rxboost ") {
+            // `rxboost on|off  (this board's default: …)`; a chip without it says `rxboost: this radio chip has none`
+            n.rxboost = match rest.split_whitespace().next() { Some("on") => Some(true), Some("off") => Some(false), _ => None };
         } else if t.starts_with("radio restarts=") {
             n.radio_restarts = num(t, "restarts");
         } else if t.starts_with("rx noise=") {
@@ -227,9 +239,15 @@ pub struct Settings {
     /// Beacon interval, s; 0 = automatic
     pub beacon_s: Option<u32>,
     pub sleep: Option<bool>,
+    /// Passes on frames for other nodes (from firmware 0.26.0, as the two below)
+    pub relay: Option<bool>,
+    /// Transmit limit, percent of the time; 100 = none
+    pub duty: Option<u32>,
+    /// The radio chip's boosted receive gain; None also on a chip without it
+    pub rxboost: Option<bool>,
 }
 
-/// `[set] <id> lowbatt=3300/3600|off beacon=120|auto sleep=0|1`
+/// `[set] <id> lowbatt=3300/3600|off beacon=120|auto sleep=0|1 [board=…] [noise=…] [relay=0|1 duty=<percent>] [rxboost=0|1]`
 fn parse_set(t: &str) -> Settings {
     Settings {
         lowbatt: kv(t, "lowbatt").and_then(|v| {
@@ -239,6 +257,9 @@ fn parse_set(t: &str) -> Settings {
         }),
         beacon_s: kv(t, "beacon").and_then(|v| if v == "auto" { Some(0) } else { v.parse().ok() }),
         sleep: kv(t, "sleep").map(|v| v == "1"),
+        relay: kv(t, "relay").map(|v| v == "1"),
+        duty: kv(t, "duty").and_then(|v| v.parse().ok()).filter(|d| (1..=100).contains(d)),
+        rxboost: kv(t, "rxboost").map(|v| v == "1"),
     }
 }
 
@@ -593,6 +614,8 @@ mod tests {
                  [blocked] 3B48E8AD5DA138D6DCB1038046AAA9F5\r\n\
                  [loc] 7308974151B9520E48135B7AFA0623D4 cell=89c25a4\r\n\
                  pwr sleep=on slept=12 lowbatt=3300/3450mV batt=3700mV\r\n\
+                 relay off refused=3  duty 25% waits=1\r\n\
+                 rxboost off  (this board's default: on)\r\n\
                    nbr 3B48E8AD5DA138D6DCB1038046AAA9F5  q_rx=100 q_tx=-100 (x100)  myAlias=250 theirAlias=218\r\n\
                  [nbrs] 3B48E8AD5DA138D6DCB1038046AAA9F5 age=3s rssi=-8 snr=12 batt=95%\r\n\
                    nbr 0558031D77264158D2CA4C64D8828AB4 q_rx=99 alias=13\r\n\
@@ -603,6 +626,7 @@ mod tests {
         assert_eq!(n.cell.as_deref(), Some("89c25a4"));
         assert_eq!(n.lowbatt, Some((3300, 3450)));
         assert_eq!(n.sleep, Some(true));
+        assert_eq!((n.relay, n.duty, n.rxboost), (Some(false), Some(25), Some(false)));
         assert_eq!(n.nbrs.len(), 1, "nbrdump's report lines are not this node's neighbours");
         assert_eq!(n.nbrs[0].q_tx, None);
         assert_eq!(n.nbrs[0].rssi, None);
@@ -628,7 +652,7 @@ mod tests {
             "[loc] 182EE698E679FC9A46DF08DF42DBC271 cell=none",
             "[set] 182EE698E679FC9A46DF08DF42DBC271 lowbatt=3300/3600 beacon=auto sleep=1 board=generic-promicro-nrf52840 noise=-86",
             "[status] 182EE698E679FC9A46DF08DF42DBC271 fw=0.19.0-6-g1 up=3min sf=7 pwr=22 batt=? role=repeater ble=0 name=MagMountNode",
-            "[set] 3B48E8AD5DA138D6DCB1038046AAA9F5 lowbatt=off beacon=120 sleep=0",
+            "[set] 3B48E8AD5DA138D6DCB1038046AAA9F5 lowbatt=off beacon=120 sleep=0 relay=0 duty=25 rxboost=1",
             "[status] 3B48E8AD5DA138D6DCB1038046AAA9F5 fw=0.19.0-6-g1 up=3min sf=7 pwr=22 batt=? role=repeater ble=0 name=SeeedProDev",
             "[status] 0558031D77264158D2CA4C64D8828AB4 fw=0.18.0 up=3min sf=7 pwr=22 batt=? role=repeater ble=0 name=Old",
         ] {
@@ -638,8 +662,8 @@ mod tests {
         let s: Vec<_> = ev.into_iter().filter_map(|e| if let Event::Status(s) = e { Some(s) } else { None }).collect();
         assert_eq!(s.len(), 3);
         assert_eq!(s[0].name.as_deref(), Some("MagMountNode"));
-        assert_eq!(s[0].settings, Some(Settings { lowbatt: Some((3300, 3600)), beacon_s: Some(0), sleep: Some(true) }));
-        assert_eq!(s[1].settings, Some(Settings { lowbatt: Some((0, 0)), beacon_s: Some(120), sleep: Some(false) }));
+        assert_eq!(s[0].settings, Some(Settings { lowbatt: Some((3300, 3600)), beacon_s: Some(0), sleep: Some(true), ..Default::default() }));
+        assert_eq!(s[1].settings, Some(Settings { lowbatt: Some((0, 0)), beacon_s: Some(120), sleep: Some(false), relay: Some(false), duty: Some(25), rxboost: Some(true) }));
         assert_eq!(s[0].board.as_deref(), Some("generic-promicro-nrf52840"));
         assert_eq!((s[0].noise_dbm, s[1].noise_dbm), (Some(-86), None));
         assert_eq!(parse("node 0558031D77264158D2CA4C64D8828AB4  name=x\nrx noise=-113 agc=on resets=2 took=31ms\n").unwrap().noise_dbm, Some(-113));

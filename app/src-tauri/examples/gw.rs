@@ -3,7 +3,8 @@
 //!   gw ble <address> [pin] [minutes]
 //! With ALN_KEY=<key file> it loads that controller key (into a temporary folder; the key is
 //! never printed) and, with ALN_SEND="<node id> <setting> <value>", sends that one command once
-//! the gateway has verified the node. Settings as in node_command: name, power, beacon, …
+//! the gateway has verified the node. Settings: name, power, relay on|off, rxboost on|off|default,
+//! duty <percent>.
 //! With ALN_PING=<node id> it pings that node every 20 s once the gateway knows it, and prints
 //! each result.
 //! History goes to ./gw-test.sqlite.
@@ -86,7 +87,10 @@ fn main() {
                 let (msg, cmd, dbm, what) = match p[1] {
                     "name" => (sign::set(&target, sign::SET_NAME, sign::name_value(p[2]).unwrap(), c, k.key()), sign::CMD_SET, None, "Name"),
                     "power" => { let d: i32 = p[2].parse().unwrap(); (sign::power(&target, d, c, k.key()).unwrap(), sign::CMD_POWER, Some(d), "Transmit power") }
-                    other => panic!("test tool knows name and power, not {other}"),
+                    "relay" => (sign::set(&target, sign::SET_RELAY, sign::bool_value(p[2] == "on"), c, k.key()), sign::CMD_SET, None, "Relay for other nodes"),
+                    "rxboost" => (sign::set(&target, sign::SET_RXBOOST, sign::rxboost_value(p[2]).unwrap(), c, k.key()), sign::CMD_SET, None, "Receive gain boost"),
+                    "duty" => (sign::set(&target, sign::SET_DUTY, sign::duty_value(p[2].parse().unwrap()).unwrap(), c, k.key()), sign::CMD_SET, None, "Transmit limit"),
+                    other => panic!("test tool knows name, power, relay, rxboost and duty, not {other}"),
                 };
                 let row = db::add_command(&dbc.lock().unwrap(), gateway::now(), &id, what, p[2], c).unwrap();
                 let pend = gateway::Pending { what: what.into(), value: p[2].into(), cmd, counter: c, sent_ts: gateway::now(), flooded: false, dbm, keep: false, db_row: row };
