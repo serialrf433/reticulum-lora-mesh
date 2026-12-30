@@ -89,9 +89,10 @@ None changes a frame on the air, so nodes with and without them work together.
 A beacon has room for a few routes, so a node with many takes some beacons to withdraw them
 all; frames sent through it in that time are dropped and counted (`refused=` in `info`).
 
-A status reply reports them: bits 1 to 3 of the settings byte and one more byte for the limit
-(`lib/mesh/telemetry.h`). The gateway prints them on the `[set]` line as
-`relay=0|1 duty=<percent>` and `rxboost=0|1`; a node on older firmware has neither.
+A status reply reports them in its settings list (`lib/mesh/telemetry.h`, `lib/mesh/settings.h`):
+after the noise byte, `u8 count` and per setting `u8 key | u8 length | value`. Older readers
+ignore it. The gateway prints the entries on the `[set]` line as `relay=0|1 rxboost=0|1
+duty=<percent>`; a node on older firmware sends none.
 
 ## Protocol version (the major version)
 

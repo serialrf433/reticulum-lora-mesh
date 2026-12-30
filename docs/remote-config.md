@@ -111,6 +111,9 @@ the node and not acknowledged.
 | 10 | location | 4 bytes, a map cell; all zero removes it (3.3) | `loc <cell>\|off` |
 | 11 | battery calibration | u16 mV, what a meter reads on the battery at that moment; the node scales its reading to it. Measure with USB unplugged: USB changes what some boards read. Refused by a board that cannot measure its battery | `batt cal <mV>` |
 | 12 | save the transmit power | i8 dBm: the power the node runs at now. The node saves it, so it survives a restart. Refused for any other value, and while a lowered power is on its 60 s trial: set the power with POWER (and CONFIRM) first, then save it | `rf power <dBm>`, `rf apply` |
+| 13 | relay | u8 0/1: pass on frames for other nodes (1, the default) or only its own. For a node that moves (v0.26.0) | `relay on\|off` |
+| 14 | boosted receive gain | u8 0 off, 1 on, 2 the board's default. Refused on a radio chip without it (v0.26.0) | `rxboost on\|off\|default` |
+| 15 | transmit limit | u8 percent of the time, 1..100; 100 = none (v0.26.0) | `duty <percent>` |
 
 Key 7 is signed by the key it replaces. A node given a key nobody holds can only be
 recovered at its USB or BLE console, so `rlmctl` exposes it in the HTTP API only, behind
@@ -173,6 +176,30 @@ Then one byte for the noise the node's radio hears with nothing on the air, prin
 the median of the last 32 readings of 6.4 s each (about three and a half minutes), so one loud
 neighbour on the air does not show as noise; `info` also prints `peak=`, the highest of those
 readings, where noise that comes in bursts shows, and `last=`, the newest.
+
+Since v0.26.0 a **settings list** follows the noise: `u8 count`, then per setting `u8 key`,
+`u8 length` and the value (`lib/mesh/settings.h`). Every setting added from v0.26.0 on is
+reported there and nowhere else, so the fixed bytes before it do not change again. The gateway
+prints each entry by its name, `relay=1 rxboost=1 duty=100`, and one from a newer node that
+its own firmware has no name for as `k<key>=<hex>`.
+
+### 3.5 Adding a setting
+
+The firmware keeps its settings in one table (`SETTINGS` in `src/main.cpp`, the row type in
+`lib/mesh/settings.h`). For a setting that is a flag or a number:
+
+1. Give it the next key in `CtrlSetKey` (`lib/mesh/control.h`) and a line in the table of 3.1.
+2. Write two functions: one that applies and saves the value, one that returns it.
+3. Add its row to `SETTINGS`: key, kind, bytes, name, range, the two functions, a help line.
+
+The row gives it the signed command with its range check, the console command
+(`<name>` shows it, `<name> <value>` sets it), the `help` line, its entry in the status
+reply and its `<name>=<value>` on the gateway's `[set]` line. The desktop app needs its key,
+its place in the settings form and its name on the `[set]` line (`app/src-tauri/src/sign.rs`,
+`console.rs`, `app/ui/index.html`).
+
+A setting that is neither (a text, a key, two values in one) is a row of kind `SET_OTHER`: its
+function checks the 32 bytes itself, and it keeps a console command of its own.
 
 This means **no new radio code** is needed for remote config — only the signed-control
 envelope and key handling. The risky part isn't applying a setting; it's applying a
