@@ -190,10 +190,11 @@ void Router::build_announce(Announce& out, uint16_t rotate, uint8_t max_reports,
             bool take = (pass == 0) ? (k >= skip) : (k < skip);
             k++;
             if (!take) continue;
+            const bool offer = relay_ || r->dst == my_id_;      // not relaying: only ourselves
             out.routes[out.n_routes].dst      = r->dst;
-            out.routes[out.n_routes].next_hop = r->next_hop;
-            out.routes[out.n_routes].cost     = r->cost;
-            out.routes[out.n_routes].hops     = r->hops;
+            out.routes[out.n_routes].next_hop = offer ? r->next_hop : node_id_t{};
+            out.routes[out.n_routes].cost     = offer ? r->cost : COST_INF;
+            out.routes[out.n_routes].hops     = offer ? r->hops : (uint8_t)(MAX_HOPS + 1);
             out.n_routes++;
         }
     }

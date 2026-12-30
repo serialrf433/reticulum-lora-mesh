@@ -75,6 +75,24 @@ On the console: `ping <node id>` sends one and prints
 `b` marks a hop that arrived blind. `ping` alone prints how many pings this node has received
 and answered.
 
+### Relaying, receive gain and transmit limit (v0.26.0)
+
+Three settings, each a console command and a signed setting (`CTRL_SET`, `lib/mesh/control.h`).
+None changes a frame on the air, so nodes with and without them work together.
+
+| Console | Setting key | What it does |
+|---|---|---|
+| `relay on\|off` | 13, `u8` 0/1 | Off: the node passes on nothing for other nodes, by route or by flood, and its beacon names every route as unreachable, so its neighbours drop their routes through it with the next beacons. It still sends and receives its own traffic. For a node that moves. Default on. |
+| `rxboost on\|off\|default` | 14, `u8` 0 off, 1 on, 2 board default | The radio chip's boosted receive gain. Refused on a chip without it (SX1276). |
+| `duty <1-100>` | 15, `u8` percent | The most of the time the node may transmit, averaged over ten minutes (`lib/mesh/duty.h`). 100 = no limit, the default. Link ACKs are never held; they are paid for by the frames after them. Beacons count like any frame, so a node on a low limit that has spent it goes quiet until it has earned airtime again. |
+
+A beacon has room for a few routes, so a node with many takes some beacons to withdraw them
+all; frames sent through it in that time are dropped and counted (`refused=` in `info`).
+
+A status reply reports them: bits 1 to 3 of the settings byte and one more byte for the limit
+(`lib/mesh/telemetry.h`). The gateway prints them on the `[set]` line as
+`relay=0|1 duty=<percent>` and `rxboost=0|1`; a node on older firmware has neither.
+
 ## Protocol version (the major version)
 
 The high nibble of `ver_type` is the protocol **major** version — currently

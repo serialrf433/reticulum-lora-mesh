@@ -50,6 +50,7 @@
 #include "boot_ids.h"
 #include "fwxfer.h"
 #include "ping.h"
+#include "duty.h"
 #ifdef AGN_APP
 #include "builtin_app.h"
 #endif
@@ -354,6 +355,53 @@ static void rxb_save(bool on) {
     RxbStore want; want.magic = RXB_MAGIC; want.on = on ? 1 : 0;
     store_save(RXB_PATH, &want, sizeof(want));
 }
+// Set the boosted receive gain: 0 = off, 1 = on, 2 = the board's default (and forget the choice).
+// False where the radio chip has none.
+static bool rxb_set(uint8_t how) {
+#if defined(AGN_RADIO_SX1276)
+    (void)how; return false;
+#else
+    if (how > 2) return false;
+    const bool want = how == 2 ? LORA_RX_BOOST_DEFAULT != 0 : how == 1;
+    if (how == 2) InternalFS.remove(RXB_PATH); else rxb_save(want);
+    radio.set_rx_boost(want);
+    radio.agc_reset_soon();            // sets the receiver up again, with the new gain
+    return true;
+#endif
+}
+
+// Relaying and the transmit limit (`relay`, `duty`). No file: relays, no limit.
+// A node that does not relay passes on nothing for others, by route or by flood, and its
+// beacon names its routes as unreachable (Router::set_relay), so its neighbours stop sending
+// frames through it. It still
+// sends and receives its own. Meant for a node that moves: routes through it would go
+// stale as it drives off.
+static const char     OPT_PATH[] = "/agn_opt.cfg";
+static const uint32_t OPT_MAGIC  = 0x504F4741;   // "AGOP"
+struct __attribute__((packed)) OptStore { uint32_t magic; uint8_t relay; uint8_t duty; };
+static bool            relay_on = true;
+static mesh::DutyLimit duty;
+static uint32_t        relay_refused = 0;        // frames for others not passed on (`info`)
+static void opt_load() {
+    OptStore rec;
+    File f(InternalFS);
+    if (!f.open(OPT_PATH, FILE_O_READ)) return;
+    int n = f.read((void*)&rec, sizeof(rec));
+    f.close();
+    if (n != (int)sizeof(rec) || rec.magic != OPT_MAGIC) return;
+    relay_on = rec.relay != 0;
+    duty.set(rec.duty, millis());
+}
+static void opt_save() {
+    OptStore want; want.magic = OPT_MAGIC; want.relay = relay_on ? 1 : 0; want.duty = duty.percent();
+    store_save(OPT_PATH, &want, sizeof(want));
+}
+static const char* opt_line(char* l, size_t cap) {
+    snprintf(l, cap, "relay %s refused=%lu  duty %u%%%s waits=%lu", relay_on ? "on" : "off", (unsigned long)relay_refused,
+             (unsigned)duty.percent(), duty.limited() ? "" : " (no limit)", (unsigned long)duty.held());
+    return l;
+}
+
 static const char* rxb_line(char* l, size_t cap) {
 #if defined(AGN_RADIO_SX1276)
     snprintf(l, cap, "rxboost: this radio chip has none");
@@ -1410,6 +1458,7 @@ static void txq_pump() {
     }
     if (txq_quiet && (int32_t)(millis() - txq_quiet_until) >= 0) txq_quiet = false;
     if (!is_ack) { if (txq_ack_wait || txq_quiet) return; k = 0; }
+    if (!is_ack && !duty.may_send(millis())) return;      // over the transmit limit: wait (duty.h)
     TxItem& it = txq[(txq_head + k) % TXQ_DEPTH];
     if (!is_ack && !it.fast) {
         if (!txq_cw_ms) txq_cw_ms = TXQ_GAP_MS + TXQ_SLOT_MS * (uint32_t)random(0, TXQ_SLOTS);
@@ -1417,6 +1466,7 @@ static void txq_pump() {
         if (idle < txq_cw_ms) return;
     }
     if (!radio.send(it.frame, it.len)) return;
+    duty.spent(millis(), lora_airtime_ms(it.len));
     if (!is_ack) txq_cw_ms = 0;
     txq_air_len = it.len;
     ev('T', it.frame, it.len);
@@ -1573,6 +1623,7 @@ static void send_beacon() {
         const uint16_t mr = router->reports_for(room);
         uint16_t nb = router->neighbors().count(); if (nb > mr) nb = mr;
         uint8_t  rf = (uint8_t)((room - nb * mesh::ANNOUNCE_REPORT_BYTES) / mesh::ANNOUNCE_ROUTE_BYTES);
+        router->set_relay(relay_on);
         router->build_announce(ann, beacon_seq, (uint8_t)mr, rf);
         ann_len = mesh::announce_serialize(ann, frame + base, ann_cap);
     }
@@ -1661,6 +1712,7 @@ static void forward_frame(const uint8_t* buf, uint16_t len, node_id_t next, uint
 
     NetHeader net;
     memcpy(&net, frame + sizeof(LinkHeader), sizeof(net));
+    if (!relay_on && !(net.src == my_id)) { relay_refused++; return; }   // only our own frames (a retry by another way)
     net.ttl = out_ttl;
     memcpy(frame + sizeof(LinkHeader), &net, sizeof(net));
 
@@ -1692,6 +1744,7 @@ static void arq_failed(void* /*ctx*/, node_id_t via, const uint8_t* f, uint16_t 
 // own confirmed route or repeat it blind (blind_tick). Nodes with a route answer first.
 static void blind_heard(const uint8_t* buf, uint16_t len, const NetHeader& net, const LinkHeader& lh) {
     if (!router || !forwarder || forwarder->has_seen(net.src, net.pkt_id)) return;
+    if (!relay_on) { relay_refused++; return; }
     mesh::BlindPlan p = mesh::blind_plan(*router, net.dst, lh.prev_hop, lh.link_seq, net.ttl);
     if (p.act == mesh::BlindAct::NONE) { blind_dropped++; return; }
     // A ping lists every node that takes it in, with the signal it arrived at (known only now).
@@ -1796,6 +1849,7 @@ static void send_loc_flood(const uint8_t* msg, uint16_t mlen, uint8_t ttl,
 static void loc_reflood(const uint8_t* buf, uint16_t len, uint8_t out_ttl) {
     uint8_t frame[1 + MAX_PAYLOAD];
     if (len > sizeof(frame)) return;
+    if (!relay_on) { relay_refused++; return; }
     memcpy(frame, buf, len);
     LinkHeader link; memcpy(&link, frame, sizeof(link));
     link.prev_hop = LINK_ADDR_NONE; link.next_hop = LINK_ADDR_BROADCAST; link.flags = 0;
@@ -2077,6 +2131,17 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
             rf_save(radio.config());
             ctrl_power_managed = false;          // saved = running: nothing to fall back to
             break;
+        case mesh::CTRL_SET_RELAY:
+            if (v[0] > 1) { ok = false; break; }
+            relay_on = v[0] != 0; opt_save();
+            break;
+        case mesh::CTRL_SET_RXBOOST:
+            ok = rxb_set(v[0]);
+            break;
+        case mesh::CTRL_SET_DUTY:
+            ok = duty.set(v[0], millis());
+            if (ok) opt_save();
+            break;
         case mesh::CTRL_SET_CTRLKEY: {
             // Signed by the key it replaces. All-zero is refused: it would lock the node
             // to a key nobody holds.
@@ -2316,13 +2381,13 @@ static const char* loc_line(node_id_t id, uint32_t cell, char* l, size_t cap) {
 }
 
 static void telem_print_status(node_id_t origin, const mesh::TelemMsg& m) {
-    char line[160]; char orighx[33]; nid_hex(origin, orighx);
+    char line[208]; char orighx[33]; nid_hex(origin, orighx);
     loc_line(origin, m.cell, line, sizeof(line));       // before [status], whose `nbr` lines must follow it
 #ifdef AGN_BLE
     if (ble_connected && !ble_rnode_on()) bleuart.println(line);
 #endif
     Serial.println(line);
-    if (m.has_settings) {   // `[set] <id> lowbatt=<cut>/<resume>|off beacon=<s>|auto sleep=0|1 [board=<name>|#<number>] [noise=<dBm>]`
+    if (m.has_settings) {   // `[set] <id> lowbatt=<cut>/<resume>|off beacon=<s>|auto sleep=0|1 [board=<name>|#<number>] [noise=<dBm>] [relay=0|1 duty=<percent>] [rxboost=0|1]`
         char lb[16], bc[8];
         if (m.cut_mv) snprintf(lb, sizeof(lb), "%u/%u", (unsigned)m.cut_mv, (unsigned)m.resume_mv);
         else snprintf(lb, sizeof(lb), "off");
@@ -2335,6 +2400,8 @@ static void telem_print_status(node_id_t origin, const mesh::TelemMsg& m) {
             else snprintf(line + k, sizeof(line) - k, " board=#%u", (unsigned)m.board);
         }
         if (m.noise) { size_t k = strlen(line); snprintf(line + k, sizeof(line) - k, " noise=%d", (int)m.noise); }
+        if (m.duty)  { size_t k = strlen(line); snprintf(line + k, sizeof(line) - k, " relay=%u duty=%u", m.no_relay ? 0u : 1u, (unsigned)m.duty); }
+        if (m.boost) { size_t k = strlen(line); snprintf(line + k, sizeof(line) - k, " rxboost=%u", m.boost == mesh::TELEM_BOOST_ON ? 1u : 0u); }
 #ifdef AGN_BLE
         if (ble_connected && !ble_rnode_on()) bleuart.println(line);
 #endif
@@ -2430,6 +2497,10 @@ static void on_telem_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, 
                 set.cut_mv = pwr_cut_mv; set.resume_mv = pwr_resume_mv;
                 set.beacon_s = (uint16_t)(net_beacon_cfg / 1000); set.sleep = pwr_sleep;
                 set.board = AGN_BOARD_ID; set.noise = radio.noise_dbm();
+                set.no_relay = !relay_on; set.duty = duty.percent();
+#if !defined(AGN_RADIO_SX1276)
+                set.boost = radio.rx_boost() ? mesh::TELEM_BOOST_ON : mesh::TELEM_BOOST_OFF;
+#endif
                 uint16_t rlen = mesh::telem_build_reply(batt_last_mv, pp1,
                         (uint16_t)((millis() - boot_ms) / 60000u),
                         radio.config().power_dbm, radio.config().sf, flags, AGN_FW_VERSION,
@@ -3491,6 +3562,7 @@ static void print_info() {
              radio.cad_enabled() ? "on" : "off",
              (unsigned long)radio.cad_busy_count(), (unsigned long)radio.cad_forced_count());
     Serial.println(l);
+    Serial.println(opt_line(l, sizeof(l)));
     snprintf(l, sizeof(l), "arq acked=%lu dropped=%lu rerouted=%lu pending=%u rto=%lu-%lums  ackhold=%lums holds=%lu acked=%lu expired=%lu relaywait=%lu overheard=%lu",
              (unsigned long)arq.acked_count(), (unsigned long)arq.dropped_count(), (unsigned long)diag_rerouted, (unsigned)arq.pending_count(),
              (unsigned long)(lora_airtime_ms(HEADER_BYTES) + txq_ack_hold_ms() + 300),
@@ -4095,14 +4167,23 @@ static void handle_command(char* line) {
 #if !defined(AGN_RADIO_SX1276)
         const bool on = a && !strcmp(a, "on"), off = a && !strcmp(a, "off"), def = a && !strcmp(a, "default");
         if (a && !on && !off && !def) { Serial.println("usage: rxboost [on|off|default]"); return; }
-        if (a) {
-            const bool want = def ? LORA_RX_BOOST_DEFAULT != 0 : on;
-            if (def) InternalFS.remove(RXB_PATH); else rxb_save(want);
-            radio.set_rx_boost(want);
-            radio.agc_reset_soon();            // sets the receiver up again, with the new gain
-        }
+        if (a) rxb_set(def ? 2 : on ? 1 : 0);
 #endif
         char m[80]; Serial.println(rxb_line(m, sizeof(m)));
+    } else if (!strcmp(cmd, "relay")) {        // relay [on|off]: pass on frames for other nodes
+        char* a = strtok(nullptr, " ");
+        const bool on = a && !strcmp(a, "on"), off = a && !strcmp(a, "off");
+        if (a && !on && !off) { Serial.println("usage: relay [on|off]"); return; }
+        if (a) { relay_on = on; opt_save(); }
+        char m[96]; Serial.println(opt_line(m, sizeof(m)));
+    } else if (!strcmp(cmd, "duty")) {         // duty [<percent>]: the most of the time the node may transmit
+        char* a = strtok(nullptr, " ");
+        if (a) {
+            long v = strtol(a, nullptr, 10);
+            if (v < 1 || v > 100 || !duty.set((uint8_t)v, millis())) { Serial.println("usage: duty [<1-100>]   (100 = no limit)"); return; }
+            opt_save();
+        }
+        char m[96]; Serial.println(opt_line(m, sizeof(m)));
     } else if (!strcmp(cmd, "cad")) {          // cad [on|off] — CSMA listen-before-talk
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "on"))  radio.set_cad(true);
@@ -4178,6 +4259,8 @@ static void handle_command(char* line) {
         Serial.println("rf [show] | rf <freq|bw|sf|cr|power|sync|preamble> <val> | rf apply | rf revert | rf default");
         Serial.println("agc [on|off|reset]   (receiver reset every 5 min; noise in dBm)");
         Serial.println("rxboost [on|off|default]   (the radio chip's boosted receive gain; saved)");
+        Serial.println("relay [on|off]   (pass on frames for other nodes; off for a node that moves; saved)");
+        Serial.println("duty [<1-100>]   (the most of the time the node may transmit, percent; 100 = no limit; saved)");
         Serial.println("cad [on|off]   (CSMA listen-before-talk; counters in `info`)");
         Serial.println("register <idhex> | resolve <idhex> | dirdump | nbrdump | batt [cal <mV>] | net [beacon <s>|auto] | loc [<cell>|off] | trace [on|off] | status <id> | ping [<id>] | battdump | kiss [<id>|off] | pub | anndump | ctrlkey [<64hex>|clear] | ctrlsend <hex>");
 #ifdef AGN_BLE
@@ -4675,6 +4758,7 @@ void setup() {
     rfcfg.power_dbm = radio_real_power(rfcfg.power_dbm);
     trim_load();
     rxb_load();
+    opt_load();
     rf_work = rfcfg;              // staging copy starts from what's actually applied
     rf_print(rfcfg, "active");
     int16_t st = radio.begin(on_rx, rfcfg);
