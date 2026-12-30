@@ -54,7 +54,33 @@ void RnsEdge::clear() {
     local_used_ = local_next_ = 0;
     memset(link_, 0, sizeof link_);
     memset(rev_, 0, sizeof rev_);
+    memset(seek_, 0, sizeof seek_);
     clock_ = 0;
+}
+
+int RnsEdge::seek_find(const uint8_t* key, uint32_t now) {
+    for (int i = 0; i < RNS_SEEK_CAP; i++) {
+        if (!seek_[i].used || memcmp(seek_[i].key, key, RNS_HASH_LEN)) continue;
+        if (expired(seek_[i].expiry, now)) { seek_[i].used = 0; return -1; }
+        return i;
+    }
+    return -1;
+}
+
+// Insert/refresh; when full the one closest to expiry goes (the oldest: one TTL for all).
+void RnsEdge::seek_put(const uint8_t* key, const uint8_t* dest, uint32_t now) {
+    int i = seek_find(key, now);
+    if (i < 0) {
+        int victim = 0;
+        for (int k = 0; k < RNS_SEEK_CAP; k++) {
+            if (!seek_[k].used || expired(seek_[k].expiry, now)) { victim = k; break; }
+            if ((int32_t)(seek_[k].expiry - seek_[victim].expiry) < 0) victim = k;
+        }
+        i = victim;
+        memcpy(seek_[i].key, key, RNS_HASH_LEN);
+    }
+    memcpy(seek_[i].dest, dest, RNS_HASH_LEN);
+    seek_[i].expiry = now + RNS_SEEK_TTL_MS; seek_[i].used = 1;
 }
 
 int RnsEdge::bfind(const uint8_t* dest, uint32_t now) {
@@ -135,13 +161,13 @@ RnsDecision RnsEdge::from_host(const uint8_t* pkt, uint16_t len, uint32_t now) {
     if (p.packet_type == RNS_ANNOUNCE) { mark_local(p.dest, now); d.action = RNS_FANOUT; return d; }
     if (p.dest_type == RNS_DEST_PLAIN) { d.action = RNS_FANOUT; return d; }
 
-    bool found = false; node_id_t node = {};
+    bool found = false, known = false; node_id_t node = {};
     if (p.dest_type == RNS_DEST_LINK) {
         int i = kfind(link_, RNS_LINKS_CAP, p.dest, now);
         if (i >= 0) { node = link_[i].node; found = true; link_[i].expiry = now + RNS_LINK_TTL_MS; }
     } else {
         int b = bfind(p.dest, now);
-        if (b >= 0) { node = bind_[b].node; found = true; bind_[b].touched = tick(); }
+        if (b >= 0) { node = bind_[b].node; found = known = true; bind_[b].touched = tick(); }
         else if (p.packet_type == RNS_PROOF) {
             int r = kfind(rev_, RNS_REVERSE_CAP, p.dest, now);
             if (r >= 0) { node = rev_[r].node; found = true; }
@@ -149,7 +175,21 @@ RnsDecision RnsEdge::from_host(const uint8_t* pkt, uint16_t len, uint32_t now) {
     }
     if (found && node == self_) found = false;                          // §8.1.1
 
-    if (!found) { d.action = (p.packet_type == RNS_PROOF) ? RNS_DROP : RNS_NO_ROUTE; return d; }
+    if (!found) {
+        d.action = (p.packet_type == RNS_PROOF) ? RNS_DROP : RNS_NO_ROUTE;
+        // A destination with no node known: send the packet out to find it, and remember what
+        // its answer will be addressed to. Not for a destination of this node's own host, nor
+        // for traffic on a link, which has no destination to find.
+        const bool single = (p.dest_type == RNS_DEST_SINGLE || p.dest_type == RNS_DEST_GROUP) && !is_local(p.dest);
+        uint8_t key[RNS_HASH_LEN];
+        if (!known && single && p.packet_type == RNS_LINKREQUEST && rns_link_id(p, key)) {
+            seek_put(key, p.dest, now); sought_++; d.action = RNS_SEEK;
+        } else if (!known && single && p.packet_type == RNS_DATA) {
+            rns_packet_hash(p, key);
+            seek_put(key, p.dest, now); sought_++; d.action = RNS_SEEK;
+        }
+        return d;
+    }
 
     if (p.packet_type == RNS_LINKREQUEST) {
         uint8_t id[RNS_HASH_LEN];
@@ -183,6 +223,17 @@ bool RnsEdge::from_mesh(node_id_t src, const uint8_t* pkt, uint16_t len, uint32_
             kput(rev_, RNS_REVERSE_CAP, h, src, RNS_REVERSE_TTL_MS, now);
         }
         break;
+    case RNS_PROOF: {
+        // The answer to a packet that went out to find its destination: `src` is the node.
+        // A link proof is addressed to the link id, a delivery proof to the packet hash.
+        int s = seek_find(p.dest, now);
+        if (s >= 0) {
+            if (!is_local(seek_[s].dest)) bput(seek_[s].dest, src, now);
+            if (p.dest_type == RNS_DEST_LINK) kput(link_, RNS_LINKS_CAP, p.dest, src, RNS_LINK_TTL_MS, now);
+            seek_[s].used = 0; found_++;
+        }
+        break;
+    }
     default: break;
     }
     // Any packet for a known link keeps its pin alive (LRPROOF, link DATA, keepalives…).

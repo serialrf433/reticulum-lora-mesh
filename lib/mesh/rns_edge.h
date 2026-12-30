@@ -49,7 +49,12 @@ constexpr uint8_t  RNS_BINDINGS_CAP   = 32;
 constexpr uint8_t  RNS_LOCAL_CAP      = 4;
 constexpr uint8_t  RNS_LINKS_CAP      = 8;
 constexpr uint8_t  RNS_REVERSE_CAP    = 16;
-constexpr uint32_t RNS_BINDING_TTL_MS = 30UL * 60 * 1000;
+// A day: phone apps announce rarely, some only when asked. A binding that has gone wrong (the
+// destination moved to another node) is put right by its next announce; one that has expired
+// or was lost in a restart is found again by RNS_SEEK.
+constexpr uint32_t RNS_BINDING_TTL_MS = 24UL * 3600 * 1000;
+constexpr uint8_t  RNS_SEEK_CAP       = 8;
+constexpr uint32_t RNS_SEEK_TTL_MS    = 2UL * 60 * 1000;
 constexpr uint32_t RNS_LINK_TTL_MS    = 15UL * 60 * 1000;
 constexpr uint32_t RNS_REVERSE_TTL_MS = 2UL * 60 * 1000;
 
@@ -81,7 +86,12 @@ bool rns_link_id(const RnsPacket& p, uint8_t out[RNS_HASH_LEN]);
 // A signature check (Ed25519 over the announce) can be plugged in here later.
 typedef bool (*RnsAnnounceVerifier)(const RnsPacket& announce, void* ctx);
 
-enum RnsAction : uint8_t { RNS_UNICAST = 0, RNS_FANOUT, RNS_DROP, RNS_NO_ROUTE };
+// RNS_SEEK: a packet for a destination nobody has told us the node of (never heard, expired, or
+// forgotten in a restart). The host still knows the destination and sends to it, so the packet
+// is fanned out like an announce to find it; the answer that comes back (a link proof, a
+// delivery proof) tells us the node, and the rest goes there directly. Before, such a packet
+// was dropped without a word and the host saw "no proof" however good the radio link was.
+enum RnsAction : uint8_t { RNS_UNICAST = 0, RNS_FANOUT, RNS_DROP, RNS_NO_ROUTE, RNS_SEEK };
 struct RnsDecision {
     RnsAction action = RNS_NO_ROUTE;
     node_id_t node   = {};          // valid only for RNS_UNICAST
@@ -111,6 +121,8 @@ public:
     uint16_t local_count() const;
     uint16_t link_count(uint32_t now_ms) const;
     uint16_t reverse_count(uint32_t now_ms) const;
+    uint32_t sought() const { return sought_; }     // packets sent out to find their destination
+    uint32_t found() const  { return found_; }      // destinations learned from the answer
     uint16_t dump_bindings(RnsBindingView* out, uint16_t cap, uint32_t now_ms) const;
     bool     is_local(const uint8_t dest[RNS_HASH_LEN]) const;
 
@@ -134,6 +146,16 @@ private:
     uint8_t   local_used_ = 0, local_next_ = 0;
     Key       link_[RNS_LINKS_CAP];
     Key       rev_[RNS_REVERSE_CAP];
+    struct Seek {                    // a packet out looking for its destination: its answer's key -> dest
+        uint8_t  key[RNS_HASH_LEN];  // link id (LINKREQUEST) or packet hash (DATA)
+        uint8_t  dest[RNS_HASH_LEN];
+        uint32_t expiry;
+        uint8_t  used;
+    };
+    Seek      seek_[RNS_SEEK_CAP];
+    uint32_t  sought_ = 0, found_ = 0;
+    void seek_put(const uint8_t* key, const uint8_t* dest, uint32_t now);
+    int  seek_find(const uint8_t* key, uint32_t now);
     uint32_t  clock_ = 0;
     RnsAnnounceVerifier verify_ = nullptr;
     void*     verify_ctx_ = nullptr;
