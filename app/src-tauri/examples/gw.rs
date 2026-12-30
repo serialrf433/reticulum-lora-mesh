@@ -4,6 +4,8 @@
 //! With ALN_KEY=<key file> it loads that controller key (into a temporary folder; the key is
 //! never printed) and, with ALN_SEND="<node id> <setting> <value>", sends that one command once
 //! the gateway has verified the node. Settings as in node_command: name, power, beacon, …
+//! With ALN_PING=<node id> it pings that node every 20 s once the gateway knows it, and prints
+//! each result.
 //! History goes to ./gw-test.sqlite.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -53,9 +55,26 @@ fn main() {
         println!("[{t:>4}s] asking={} err={:?} | {}", s.asking.as_deref().map(|x| &x[..8]).unwrap_or("-"), s.error, line.join(" | "));
     });
     let mut sent = false;
+    let ping_id = std::env::var("ALN_PING").ok().map(|i| i.to_ascii_uppercase());
+    let (mut ping_at, mut ping_shown) = (std::time::Instant::now(), None);
     let end = std::time::Instant::now() + Duration::from_secs(mins * 60);
     while std::time::Instant::now() < end && g.snapshot().running {
         std::thread::sleep(Duration::from_millis(500));
+        if let Some(id) = &ping_id {
+            let p = g.snapshot().nodes.get(id).and_then(|v| v.ping.clone());
+            if p != ping_shown {
+                if let Some(p) = p.as_ref().filter(|p| p.state != "waiting") {
+                    let way = |w: &[aln_desktop_lib::console::PingHop]| w.iter().map(|h| format!("{} {}/{}{}", h.id8, h.rssi, h.snr, if h.blind { " one way" } else { "" })).collect::<Vec<_>>().join(" -> ");
+                    println!("PING {}: {}{} | out: {} | back: {}", &id[..8], p.state, p.ms.map(|m| format!(" in {m} ms")).unwrap_or_default(), way(&p.out), way(&p.back));
+                    if p.silent { println!("PING: the gateway node printed nothing"); }
+                }
+                ping_shown = p;
+            }
+            if ping_at.elapsed() > Duration::from_secs(20) {
+                ping_at = std::time::Instant::now();
+                match g.ping(id) { Ok(()) => println!("PING {} sent", &id[..8]), Err(e) => println!("PING not sent: {e}") }
+            }
+        }
         if let (false, Ok(spec)) = (sent, std::env::var("ALN_SEND")) {
             let p: Vec<&str> = spec.splitn(3, ' ').collect();
             let id = p[0].to_ascii_uppercase();
