@@ -154,15 +154,15 @@ fn start_gateway(app: tauri::AppHandle, st: &AppState, conn: Box<dyn serial::Con
         }
     });
     let (ks, db) = (st.ks.clone(), st.db.clone());
-    let keeper: gateway::Keeper = Arc::new(move |id: &str, dbm: i32| {
+    let keeper: gateway::Keeper = Arc::new(move |id: &str, dbm: i32, confirm: bool| {
         let target = sign::parse_id(id).ok()?;
         let mut ks = ks.lock().unwrap();
         let ks = ks.as_mut()?;
         let counter = ks.next().ok()?;
-        let msg = sign::power(&target, dbm, counter, ks.key()).ok()?;
+        let (msg, cmd) = if confirm { (sign::confirm(&target, dbm, counter, ks.key()), sign::CMD_CONFIRM) } else { (sign::power(&target, dbm, counter, ks.key()).ok()?, sign::CMD_POWER) };
         let value = format!("{dbm} dBm (kept)");
         let row = db::add_command(&db.lock().unwrap(), gateway::now(), id, "Transmit power", &value, counter).ok()?;
-        Some((sign::ctrlsend(&msg), pending("Transmit power", &value, sign::CMD_POWER, counter, Some(dbm), true, row)))
+        Some((sign::ctrlsend(&msg), pending("Transmit power", &value, cmd, counter, Some(dbm), true, row)))
     });
     let g = gateway::start(conn, st.db.clone(), known, acl, st.key_pub.clone(), keeper, move |snap| {
         let _ = app.emit("gateway", dress(snap, &want, &why, &set));

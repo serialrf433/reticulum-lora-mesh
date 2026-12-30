@@ -68,7 +68,8 @@ pub fn add_status(c: &Connection, ts: u64, via: &str, s: &RemoteStatus) -> Resul
     for n in &s.nbrs {
         tx.execute(
             "INSERT INTO link (ts,src,dst,q_rx,q_tx,rssi,snr) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![ts as i64, s.id, n.id, n.q_rx, n.q_tx, n.rssi, n.snr],
+            // an old reading is not a measurement of this moment: the quality is, the signal is not
+            params![ts as i64, s.id, n.id, n.q_rx, n.q_tx, n.rssi.filter(|_| !n.signal_old()), n.snr.filter(|_| !n.signal_old())],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -301,6 +302,7 @@ fn cell(t: &str) -> String {
 /// strength includes the noise, and the SNR of a strong one reads at most about 12.
 pub fn exact_noise(nbrs: &[Neighbor]) -> Option<i32> {
     nbrs.iter()
+        .filter(|n| !n.signal_old())
         .filter_map(|n| Some((n.rssi.filter(|r| *r != 0)? as f64, n.snr.filter(|s| *s <= 6)? as f64)))
         .map(|(rssi, snr)| (rssi - 10.0 * (1.0 + 10f64.powf(snr / 10.0)).log10()).round() as i32)
         .min()
@@ -314,7 +316,7 @@ pub fn last_noise(c: &Connection, id: &str) -> Option<(u64, i32)> {
     let mut q = c.prepare("SELECT dst,q_rx,q_tx,rssi,snr FROM link WHERE src = ?1 AND ts = ?2").ok()?;
     let nbrs: Vec<Neighbor> = q
         .query_map(params![id, ts], |r| {
-            Ok(Neighbor { id: r.get(0)?, q_rx: r.get(1)?, q_tx: r.get(2)?, rssi: r.get(3)?, snr: r.get(4)? })
+            Ok(Neighbor { id: r.get(0)?, q_rx: r.get(1)?, q_tx: r.get(2)?, rssi: r.get(3)?, snr: r.get(4)?, age_s: None })
         })
         .ok()?
         .filter_map(Result::ok)
@@ -364,7 +366,7 @@ pub fn latest(c: &Connection) -> Result<Vec<(u64, String, RemoteStatus)>, String
             .map_err(|e| e.to_string())?;
         s.nbrs = l
             .query_map(params![s.id, ts as i64], |r| {
-                Ok(Neighbor { id: r.get(0)?, q_rx: r.get(1)?, q_tx: r.get(2)?, rssi: r.get(3)?, snr: r.get(4)? })
+                Ok(Neighbor { id: r.get(0)?, q_rx: r.get(1)?, q_tx: r.get(2)?, rssi: r.get(3)?, snr: r.get(4)?, age_s: None })
             })
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
@@ -407,7 +409,7 @@ mod tests {
     #[test]
     fn remembers_the_last_exact_noise() {
         let c = open(Path::new(":memory:")).unwrap();
-        let n = |rssi, snr| Neighbor { id: format!("N{rssi}"), q_rx: 90, q_tx: None, rssi: Some(rssi), snr: Some(snr) };
+        let n = |rssi, snr| Neighbor { id: format!("N{rssi}"), q_rx: 90, q_tx: None, rssi: Some(rssi), snr: Some(snr), age_s: None };
         let mut s = RemoteStatus { id: "A".into(), nbrs: vec![n(-46, 11)], ..Default::default() };
         add_status(&c, 100, "air", &s).unwrap();
         assert_eq!(last_noise(&c, "A"), None);
@@ -527,7 +529,7 @@ mod tests {
     fn keeps_and_returns_the_newest() {
         let c = open(Path::new(":memory:")).unwrap();
         let mut s = RemoteStatus { id: "A".into(), batt_mv: Some(4000), ..Default::default() };
-        s.nbrs.push(Neighbor { id: "B".into(), q_rx: 90, q_tx: None, rssi: Some(-50), snr: Some(9) });
+        s.nbrs.push(Neighbor { id: "B".into(), q_rx: 90, q_tx: None, rssi: Some(-50), snr: Some(9), age_s: None });
         add_status(&c, 100, "air", &s).unwrap();
         s.batt_mv = Some(3900);
         s.nbrs[0].q_rx = 70;
@@ -536,6 +538,26 @@ mod tests {
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].0, 200);
         assert_eq!(l[0].2.batt_mv, Some(3900));
-        assert_eq!(l[0].2.nbrs, vec![Neighbor { id: "B".into(), q_rx: 70, q_tx: None, rssi: Some(-50), snr: Some(9) }]);
+        assert_eq!(l[0].2.nbrs, vec![Neighbor { id: "B".into(), q_rx: 70, q_tx: None, rssi: Some(-50), snr: Some(9), age_s: None }]);
     }
+    #[test]
+    fn an_old_signal_reading_is_not_stored_as_a_measurement() {
+        let c = open(Path::new(":memory:")).unwrap();
+        let mut s = RemoteStatus { id: "A".into(), ..Default::default() };
+        let n = |id: &str, age| Neighbor { id: id.into(), q_rx: 80, q_tx: Some(70), rssi: Some(-90), snr: Some(2), age_s: age };
+        s.nbrs = vec![n("FRESH", Some(30)), n("OLD", Some(400)), n("UNKNOWN", None)];
+        add_status(&c, 100, "local", &s).unwrap();
+        let rows: Vec<(String, i32, Option<i32>, Option<i32>)> = c
+            .prepare("SELECT dst,q_rx,rssi,snr FROM link ORDER BY dst").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(rows, vec![
+            ("FRESH".into(), 80, Some(-90), Some(2)),
+            ("OLD".into(), 80, None, None),          // the quality is current, the signal is not
+            ("UNKNOWN".into(), 80, Some(-90), Some(2)),
+        ]);
+        // and the noise estimate does not use it
+        assert_eq!(exact_noise(&[n("OLD", Some(400))]), None);
+        assert!(exact_noise(&[n("FRESH", Some(30))]).is_some());
+    }
+
 }
