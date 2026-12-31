@@ -37,6 +37,7 @@ public:
         return stat(full, &st) == 0;
     }
     bool remove(const char* path) { return there(path) && LittleFS.remove(path); }
+    bool format() { return LittleFS.format(); }       // every file gone (`erase all`)
 private:
     bool mounted_ = false;
 };
