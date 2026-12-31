@@ -135,10 +135,14 @@ public:
     uint32_t late_irq_count() const { return late_irq_; }
     uint8_t  recover_failed() const { return recover_failed_; }
     const char* recover_why() const { return why_; }   // what the last restart followed
+    // Transmissions that did not end: after several in a row the node keeps quiet (radio_watch.h).
+    const mesh::TxGuard& tx_guard() const { return tx_guard_; }
+    uint32_t tx_quiet_drops() const { return tx_quiet_drops_; }     // frames not sent while quiet
 #ifdef AGN_EVLOG
     // Bench: provoke the faults. Lose the next interrupt; or reset the chip behind our back.
     void test_lose_irq()   { skip_irq_ = true; }
     void test_reset_chip() { radio_.reset(); }
+    void test_stuck_tx(uint8_t n) { stuck_tx_ = n; }   // the next n transmissions never end
 #endif
     uint32_t tx_start_ms() const { return tx_start_ms_; }            // when the last frame went on air
     uint32_t tx_starts() const { return tx_starts_; }
@@ -240,9 +244,12 @@ private:
     uint32_t recover_count_ = 0, late_irq_ = 0, recover_next_ms_ = 0;
     uint8_t  recover_failed_ = 0;
     char     why_[112] = "";
+    mesh::TxGuard tx_guard_;
+    uint32_t tx_quiet_drops_ = 0;
     int16_t  last_err_ = 0;          // the last command the chip refused
 #ifdef AGN_EVLOG
     static volatile bool skip_irq_;
+    uint8_t stuck_tx_ = 0;
 #endif
     bool     rx_defer_ = false;      // holding a scan because a frame is arriving
     uint32_t rx_defer_t0_ = 0;

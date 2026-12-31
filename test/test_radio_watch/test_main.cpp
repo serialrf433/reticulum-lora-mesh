@@ -42,6 +42,36 @@ static void test_limits() {
     TEST_ASSERT_EQUAL(165, radio_cad_limit_ms(7, 62500));
 }
 
+static void test_transmitter_that_fails_keeps_quiet() {
+    TxGuard g;
+    TEST_ASSERT_TRUE(g.may_send(0));
+    for (int i = 0; i < TxGuard::FAILS_MAX - 1; i++) g.failed(1000);
+    TEST_ASSERT_TRUE(g.may_send(1000));                     // a few failures are ordinary
+    g.sent(); TEST_ASSERT_EQUAL(0, g.fails());              // and one good frame forgets them
+    for (int i = 0; i < TxGuard::FAILS_MAX; i++) g.failed(1000);
+    TEST_ASSERT_TRUE(g.quiet()); TEST_ASSERT_EQUAL(1, g.holds());
+    TEST_ASSERT_FALSE(g.may_send(1000 + TxGuard::QUIET_MIN_MS - 1));
+    TEST_ASSERT_TRUE(g.may_send(1000 + TxGuard::QUIET_MIN_MS));          // one try
+    g.sent();
+    TEST_ASSERT_FALSE(g.quiet()); TEST_ASSERT_EQUAL(0, g.pause_ms());
+    TEST_ASSERT_TRUE(g.may_send(1000 + TxGuard::QUIET_MIN_MS + 1));
+}
+static void test_quiet_pause_doubles_to_a_limit() {
+    TxGuard g; uint32_t now = 0xFFFFF000u;                  // across the clock's wrap
+    for (int i = 0; i < TxGuard::FAILS_MAX; i++) g.failed(now);
+    uint32_t want = TxGuard::QUIET_MIN_MS;
+    for (int round = 0; round < 8; round++) {
+        TEST_ASSERT_EQUAL_UINT32(want, g.pause_ms());
+        TEST_ASSERT_FALSE(g.may_send(now + want - 1));
+        now += want;
+        TEST_ASSERT_TRUE(g.may_send(now));                  // the one try after the pause
+        g.failed(now);                                      // fails again: quiet at once, for longer
+        TEST_ASSERT_TRUE(g.quiet());
+        want = want * 2 > TxGuard::QUIET_MAX_MS ? TxGuard::QUIET_MAX_MS : want * 2;
+    }
+    TEST_ASSERT_EQUAL_UINT32(TxGuard::QUIET_MAX_MS, g.pause_ms());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_waits_until_overdue);
@@ -49,5 +79,7 @@ int main(int, char**) {
     RUN_TEST(test_refused_command_recovers_at_once);
     RUN_TEST(test_clock_wrap);
     RUN_TEST(test_limits);
+    RUN_TEST(test_transmitter_that_fails_keeps_quiet);
+    RUN_TEST(test_quiet_pause_doubles_to_a_limit);
     return UNITY_END();
 }
