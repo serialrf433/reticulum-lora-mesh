@@ -385,7 +385,7 @@ void test_announce_rotates_routes() {
     Router R(NA);
     Announce in; in.origin = NB; in.n_reports = 0; in.caps = 0; in.n_routes = 5;
     for (uint8_t i = 0; i < 5; i++) {
-        in.routes[i].dst = nid_from_u32(0x100 + i); in.routes[i].next_hop = NB;
+        in.routes[i].dst = nid_from_u32(0x100 + i);
         in.routes[i].cost = 16; in.routes[i].hops = 1;
     }
     R.on_beacon(NB, 1.0f, in, 1000);          // R now has self + NB + 5 routes via NB = 7
@@ -723,6 +723,144 @@ static void test_parked_node_idle_then_message() {
     TEST_ASSERT_EQUAL_INT(0, air.lost);
 }
 
+
+// --- sequence numbers --------------------------------------------------------------
+static const node_id_t NX = nid_from_u32(0xE0);
+static Announce says(node_id_t dst, uint16_t seq, float cost, uint8_t hops, uint16_t own = 1) {
+    Announce a; a.caps = 0; a.has_seq = true; a.seq = own;
+    a.n_reports = 1; a.reports[0].id = NA; a.reports[0].q = 1.0f; a.reports[0].alias = 3;   // it hears A well
+    a.n_routes = 1; a.routes[0].dst = dst; a.routes[0].seq = seq; a.routes[0].cost = cost; a.routes[0].hops = hops;
+    return a;
+}
+
+// News of a destination is taken from another neighbour only if it is newer than the best we
+// held, or as new and nearer. Anything else may be our own route on its way back to us.
+static void test_old_news_is_refused() {
+    Router A(NA);
+    A.on_beacon(NB, 1.0f, says(NX, 10, 2.0f, 2), 1000);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NX));
+
+    A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), 2000);          // as new, and farther: no spare
+    TEST_ASSERT_FALSE(A.routes().find(NX)->has_alt());
+    A.on_beacon(NC, 1.0f, says(NX, 9, 0.5f, 3), 3000);           // nearer, but older
+    TEST_ASSERT_FALSE(A.routes().find(NX)->has_alt());
+    A.on_beacon(NC, 1.0f, says(NX, 10, 2.5f, 3), 4000);          // as new and nearer than we ever were: a spare
+    TEST_ASSERT_TRUE(A.routes().find(NX)->has_alt());
+    A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), 5000);          // and it is one no longer
+    TEST_ASSERT_FALSE(A.routes().find(NX)->has_alt());
+
+    A.on_beacon(NB, 1.0f, says(NX, 10, COST_INF, MAX_HOPS + 1), 6000);   // B lost it
+    TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());
+    A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), 7000);          // C still has our old route
+    TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());
+    for (uint32_t t = 10000; t <= 300000; t += 10000) {          // and goes on saying so
+        A.on_beacon(NB, 1.0f, says(NX, 10, COST_INF, MAX_HOPS + 1), t);
+        A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), t + 1);
+        A.tick(t + 2);
+        TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());
+    }
+    A.on_beacon(NC, 1.0f, says(NX, 11, 4.0f, 3), 301000);        // X spoke again: taken at once
+    TEST_ASSERT_TRUE(NC == A.next_hop(NX));
+}
+
+// The count is a circle of 65536: just past the wrap is newer, half the circle away is not.
+static void test_count_wraps() {
+    RoutingTable t; t.set_self(NA, 0);
+    TEST_ASSERT_TRUE(t.offer(NX, NB, 3.0f, 3, 1000, 65534, 2.0f));
+    t.offer(NX, NC, 9.0f, 3, 2000, 3, 8.0f);                     // 5 on, across the wrap
+    TEST_ASSERT_TRUE(t.find(NX)->has_alt());
+    t.withdraw(NX, NB);
+    TEST_ASSERT_TRUE(NC == t.next_hop(NX));
+    t.offer(NX, NB, 3.0f, 3, 3000, 65534, 2.0f);                 // the old count is old now
+    TEST_ASSERT_FALSE(t.find(NX)->has_alt());
+}
+
+// X is switched off. A and B both heard it themselves, and each still says so. As A's link
+// fades, B's word is cheaper, but it is exactly as old as A's own: A must not take it, or the
+// two keep the dead node alive between them. When B really still hears X, its count is newer.
+static void test_fading_link_and_equally_old_word() {
+    for (int alive = 0; alive < 2; alive++) {
+        Router A(NA);
+        Announce x; x.n_reports = 1; x.reports[0].id = NA; x.reports[0].q = 1.0f; x.reports[0].alias = 3;
+        x.n_routes = 0; x.caps = 0; x.has_seq = true;
+        uint32_t t = 1000; uint16_t xs = 1;
+        for (int i = 0; i < 6; i++, t += 10000) {
+            x.seq = xs; A.on_beacon(NX, 1.0f, x, t);
+            A.on_beacon(NB, 1.0f, says(NX, xs, 1.0f, 1), t + 100);
+            A.tick(t + 200); xs++;
+        }
+        TEST_ASSERT_TRUE(NX == A.next_hop(NX));
+        const uint16_t last = (uint16_t)(xs - 1);
+        bool via_b = false, any = false;
+        for (int i = 0; i < 12; i++, t += 10000) {               // A hears X no more
+            A.on_beacon(NB, 1.0f, says(NX, alive ? xs++ : last, 1.0f, 1), t + 100);
+            A.tick(t + 200);
+            if (NB == A.next_hop(NX)) via_b = true;
+            if (!A.next_hop(NX).is_zero()) any = true;
+        }
+        if (alive) {
+            TEST_ASSERT_TRUE(NB == A.next_hop(NX));              // X moved out of A's range only
+        } else {
+            TEST_ASSERT_FALSE(via_b);
+            TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());          // gone with the neighbour timeout
+            TEST_ASSERT_TRUE(any);
+        }
+    }
+}
+
+// A node that restarts begins its count at 1. Its neighbour keeps the count it remembers and
+// says it in its very next beacon; the node carries on above it. Nothing is written to flash.
+static void test_restarted_node_learns_its_count() {
+    for (int off = 0; off < 2; off++) {                          // back at once; back after it was given up
+        Router A(NA); Router* B = new Router(NB);
+        uint32_t t = 1000;
+        auto swap = [&]() {
+            Announce a, b; A.build_announce(a, 0, 2, 2); B->build_announce(b, 0, 2, 2);
+            A.announced(a, a.n_reports); B->announced(b, b.n_reports);
+            A.on_beacon(NB, 1.0f, b, t); B->on_beacon(NA, 1.0f, a, t); t += 10000; A.tick(t); B->tick(t);
+        };
+        for (int i = 0; i < 40; i++) swap();
+        const uint16_t old = A.routes().find(NB)->seq;
+        TEST_ASSERT_EQUAL_UINT16(40, old);
+        delete B; B = new Router(NB);
+        if (off) {
+            for (int i = 0; i < 12; i++) { t += 10000; A.tick(t); }
+            TEST_ASSERT_TRUE(A.next_hop(NB).is_zero());
+        }
+        TEST_ASSERT_EQUAL_UINT16(1, B->seq());
+
+        Announce b; B->build_announce(b, 0, 2, 2); B->announced(b, b.n_reports);
+        A.on_beacon(NB, 1.0f, b, t);
+        TEST_ASSERT_TRUE(NB == A.next_hop(NB));                  // heard itself: believed whatever its count
+        TEST_ASSERT_EQUAL_UINT16(old, A.routes().find(NB)->seq); // and ours is kept
+        Announce a; A.build_announce(a, 7, 2, 2);                // whatever the rotation
+        TEST_ASSERT_TRUE(a.routes[0].dst == NB);
+        TEST_ASSERT_EQUAL_UINT16(old, a.routes[0].seq);
+        A.announced(a, a.n_reports);
+        B->on_beacon(NA, 1.0f, a, t);
+        TEST_ASSERT_EQUAL_UINT16(old + 1, B->seq());
+
+        B->build_announce(b, 0, 2, 2);
+        TEST_ASSERT_EQUAL_UINT16(old + 1, b.seq);
+        A.on_beacon(NB, 1.0f, b, t + 10000);
+        TEST_ASSERT_EQUAL_UINT16(old + 1, A.routes().find(NB)->seq);
+        delete B;
+    }
+}
+
+// A node that does not relay still tells a restarted neighbour its count, without offering it
+// as a route to anyone.
+static void test_count_is_told_without_relaying() {
+    Router A(NA); A.set_relay(false);
+    Announce b; b.n_reports = 0; b.n_routes = 0; b.caps = 0; b.has_seq = true;
+    b.seq = 500; A.on_beacon(NB, 1.0f, b, 1000);
+    b.seq = 1;   A.on_beacon(NB, 1.0f, b, 11000);
+    Announce a; A.build_announce(a, 0, 2, 2);
+    TEST_ASSERT_TRUE(a.routes[0].dst == NB);
+    TEST_ASSERT_EQUAL_UINT16(500, a.routes[0].seq);
+    TEST_ASSERT_GREATER_THAN_UINT8(MAX_HOPS, a.routes[0].hops);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_link_metric_monotonic_and_clamped);
@@ -753,5 +891,10 @@ int main(int, char**) {
     RUN_TEST(test_parked_node_idle_then_message);
     RUN_TEST(test_switched_off_node_is_forgotten);
     RUN_TEST(test_node_that_moves_away_is_found_again);
+    RUN_TEST(test_old_news_is_refused);
+    RUN_TEST(test_count_wraps);
+    RUN_TEST(test_fading_link_and_equally_old_word);
+    RUN_TEST(test_restarted_node_learns_its_count);
+    RUN_TEST(test_count_is_told_without_relaying);
     return UNITY_END();
 }

@@ -128,8 +128,9 @@ the same Ed25519 signature that proves node identity). The announce header:
 
 ```
 u8  rep_byte    bit7 = HAS_CAPS, bits0..6 = n_reports (0..MAX_NEIGHBORS)
-u8  n_routes
+u8  rt_byte     bit7 = HAS_SEQ (always set since v0.27.0), bits0..6 = n_routes
 u16 caps        present IFF HAS_CAPS   (little-endian, capability bits)
+u16 seq         the sender's own count (see "Sequence numbers")
 … reports, routes …
 ```
 
@@ -138,8 +139,9 @@ flag-day for its *introduction*:
 
 - A capability-aware node **always** sets `HAS_CAPS` (advertising its caps, even
   when 0 — that itself signals "I speak the negotiated format").
-- A capability-aware node decoding a **legacy** announce (no `HAS_CAPS`) reads it
-  fine as `caps = 0`, so it still learns routing from an old neighbour.
+- A capability-aware node decoding a **legacy** announce (no `HAS_CAPS`) read it
+  fine as `caps = 0`. Since v0.27.0 such an announce is refused for another reason:
+  it has no `HAS_SEQ` either (see "Sequence numbers").
 - A **legacy** decoder reading a new announce sees `rep_byte >= 0x80`, i.e.
   `n_reports` far above `MAX_NEIGHBORS`, and cleanly **rejects** it rather than
   misparsing. No network-header version bump is needed.
@@ -169,9 +171,53 @@ there the moment its feature lands in firmware.
   don't advertise the bit never receive the new form. No version bump.
 - **Major / incompatible change** → bump `PROTO_VERSION`. Old and new nodes drop
   each other's frames cleanly and the drop counter makes it visible.
-- The announce capability field's introduction (this batch) is the **last**
-  change that required reflashing the whole mesh to interoperate; it was made
-  backward-tolerant via `HAS_CAPS` so even it degrades gracefully.
+- The announce capability field's introduction was made backward-tolerant via `HAS_CAPS`.
+- Sequence numbers (v0.27.0) changed the route entry itself and could not be: all nodes of a
+  mesh must run v0.27.0 or later to route for each other.
+
+## Sequence numbers (v0.27.0)
+
+Routes to a node that was switched off used to go round between the others, a hop longer
+each lap, for many minutes. A node had no way to tell news of a destination from its own old
+route coming back to it by way of a third node. Now every route carries a count.
+
+```
+announce header:  … u16 seq …                           the sender's own count
+route entry:      id[16] dst, u16 seq, u16 cost_q, u8 hops      (21 bytes, was 35)
+```
+
+- Each node counts its own beacons: `seq` in the header goes up by one with every beacon sent.
+- A route entry carries the destination's count as it was when that news left the destination.
+  A withdrawal (hops above the ceiling) carries the last count its sender held.
+- The count is 16 bits and compared as a circle: `a` is newer than `b` when
+  `(int16)(a - b) > 0`.
+- The next hop is no longer in a route entry. It was there for split horizon, which the
+  rule below replaces.
+
+**The rule.** For each destination a node remembers the best it ever held: the newest count,
+and the least cost at that count. It keeps that for 60 beacon periods after it lost the route.
+
+- The neighbour the route goes by may always refresh it, also with a higher cost.
+- Another neighbour's offer is taken (as the route or as the spare) only if its count is
+  newer, or the same with the neighbour's own cost below that least cost. Such a neighbour
+  cannot be routing through us.
+- The destination heard itself is always believed.
+- One thing outside the rule: a spare by a neighbour that says it hears the destination
+  itself (hops 1). It takes over only when frames on the route in use go unanswered, when that
+  route is withdrawn, or when it is cheaper at a moment the destination itself was just heard.
+  A route taken that way is dropped as soon as that neighbour says anything else that does
+  not pass the rule.
+
+**After a restart** a node begins at 1 again. Nothing is saved to flash. A neighbour that
+hears it with a count behind the one it remembers keeps its own, and puts that route first in
+its next beacon. A node that reads a route to itself with a count it has not reached yet
+sets its own to one above. Until then the mesh would take its beacons for old news.
+
+**Old and new firmware do not share routes.** `HAS_SEQ` is bit 7 of the route count byte. A
+decoder from before v0.27.0 reads that byte as more routes than its table holds and refuses
+the announce; this one refuses an announce without the bit. Each still sees the other's
+beacon, but learns no routes and no link report from it. Update a mesh from its far end
+inwards, so that each node is still reached over nodes of its own kind.
 
 ## SAR fragment size
 

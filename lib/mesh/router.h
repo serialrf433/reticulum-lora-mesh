@@ -18,8 +18,10 @@ namespace mesh {
 // Default liveness windows. A neighbour/route unseen for this long is dropped.
 constexpr uint32_t NEIGHBOR_TIMEOUT_MS = 90000;   // ~9 missed 10 s beacons
 constexpr uint32_t ROUTE_TIMEOUT_MS    = 90000;
-// Beacon periods a lost destination is announced as unreachable and not re-learned second-hand.
+// Beacon periods a lost destination is announced as unreachable.
 constexpr uint8_t  GONE_PERIODS        = 4;
+// Beacon periods the best count and cost of a lost destination are remembered (see Gone).
+constexpr uint8_t  FD_PERIODS          = 60;
 
 // Max links a node can have administratively blocked at once.
 constexpr uint8_t MAX_BLOCKED = 8;
@@ -32,7 +34,13 @@ struct Announce {
     // `alias` is the alias the sender assigned to this neighbour (my_alias). The
     // neighbour reads its own entry to learn the alias to address the sender by.
     struct Report { node_id_t id; float q; link_addr_t alias; };
-    struct RouteAdv { node_id_t dst; node_id_t next_hop; float cost; uint8_t hops; };
+    // `seq` is the destination's own count as this route carries it.
+    struct RouteAdv { node_id_t dst; float cost; uint8_t hops; uint16_t seq = 0; };
+    // The origin's own count, one up with every beacon it sends. Every route to a node carries
+    // that node's count from the moment the news left it, so two offers can be told apart:
+    // the higher count is the newer news. Compared as a circle (see RoutingTable).
+    uint16_t  seq = 0;
+    bool      has_seq = false;   // false: no announce came with the beacon (it did not parse)
 
     node_id_t origin = {};
     Report    reports[MAX_NEIGHBORS];
@@ -74,12 +82,16 @@ public:
                         uint8_t routes_fit = 0) const;
 
     // How many reports to put in a beacon with `room` bytes for reports and routes. Normally
-    // two routes keep their space; while neighbours wait for their first report (after our
+    // three routes keep their space; while neighbours wait for their first report (after our
     // own restart, all of them do) reports may take all of it.
     uint8_t reports_for(uint16_t room) const;
 
     // The first `n` reports of `a` went out in a beacon: those neighbours have been told once more.
+    uint16_t seq() const { return seq_; }
+
     void announced(const Announce& a, uint8_t n) {
+        seq_++;                       // every beacon is newer news about us than the last
+        tell_first_ = node_id_t{};
         for (uint8_t i = 0; i < n && i < a.n_reports; i++) neighbors_.set_told(a.reports[i].id);
     }
 
@@ -150,6 +162,8 @@ private:
     uint8_t       n_blocked_ = 0;
     bool          relay_ = true;
     uint32_t      period_ms_ = NEIGHBOR_TIMEOUT_MS / 9;   // the beacon period, from tick()
+    uint16_t      seq_ = 1;           // our own count: see Announce::seq
+    node_id_t     tell_first_ = {};   // a neighbour that restarted: its route leads our next beacon
 };
 
 } // namespace mesh

@@ -17,9 +17,9 @@ numbers here (+10%) to arm the check for that board.
 
 | env | flash budget (bytes) | RAM budget (bytes) | baseline flash | baseline RAM | baseline version |
 |---|---|---|---|---|---|
-| `rak-4631-nrf52840` | 364544 | 90112 | 290084 | 67020 | v0.15.0 |
-| `seeed-xiaowio-nrf52840` | 365568 | 91136 | 290556 | 67140 | v0.15.0 |
-| `generic-promicro-nrf52840` | 364544 | 91136 | 290244 | 67140 | v0.15.0 |
+| `rak-4631-nrf52840` | 368640 | 94208 | 290084 | 67020 | v0.15.0 |
+| `seeed-xiaowio-nrf52840` | 365568 | 95232 | 290556 | 67140 | v0.15.0 |
+| `generic-promicro-nrf52840` | 368640 | 95232 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
 | `heltec-t114-nrf52840` | 373760 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
@@ -184,3 +184,10 @@ Baselines were captured from the `main` CI build of v0.15.0
   setting kept apart from its state (`ble on` stays on) put it 928 bytes over.
 - 2026-12: `bq-stationg2-esp32s3` added (B&Q Station G2), with the screen library: 733673 flash,
   106140 RAM. Budgets as for the Heltec V3.
+- 2026-12: sequence numbers on routes (v0.27.0). RAM budget raised by 4 KiB on
+  `rak-4631-nrf52840` (90112 -> 94208), `seeed-xiaowio-nrf52840` and `generic-promicro-nrf52840`
+  (91136 -> 95232); flash budget raised by 4 KiB on `rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` (364544 -> 368640). Baselines unchanged. Each of the 64 routes
+  holds 20 bytes more (the count it carries, the best count and cost ever held, the same for
+  the spare): about 1.5 kB of RAM and 2.4 kB of code. These boards were 12 to 600 bytes under
+  before. About 37% of RAM is in use, and about 27 kB remain below the 393216-byte loader slot.

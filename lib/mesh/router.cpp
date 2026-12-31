@@ -69,27 +69,26 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
 
     // The sender itself is one hop away. Its announce says so with a self-route, but a
     // beacon no longer has room for every route every time, so take it from the beacon.
-    routes_.alive(from);
-    routes_.offer(from, from, link_cost, 1, now_ms);
+    // Its own count comes with the beacon. A count behind the one we remember means it restarted:
+    // the table keeps ours, and our next beacon says it, so that it carries on from there.
+    const Route* had = routes_.find(from);
+    const uint16_t its_seq = a.has_seq ? a.seq : (had ? had->seq : 0);
+    routes_.offer(from, from, link_cost, 1, now_ms, its_seq, 0.0f);
+    routes_.heard(from);
+    had = routes_.find(from);
+    if (a.has_seq && had && had->next_hop == from && had->seq != a.seq) tell_first_ = from;
 
     for (uint8_t i = 0; i < a.n_routes; i++) {
         const Announce::RouteAdv& adv = a.routes[i];
-        if (adv.dst == my_id_)      continue;  // that's us
-        if (adv.next_hop == my_id_) {          // split horizon: their path loops through us ...
-            routes_.withdraw(adv.dst, from);   // ... so ours must not go through them
+        if (adv.dst == my_id_) {
+            // That's us. A count we have not reached yet: we restarted and it remembers the
+            // old one. Carry on above it, or the mesh takes our new beacons for old news.
+            if (a.has_seq && (int16_t)(adv.seq - seq_) >= 0) seq_ = (uint16_t)(adv.seq + 1);
             continue;
         }
-
         float   cand_cost = link_cost + adv.cost;
         uint8_t cand_hops = (uint8_t)(adv.hops + 1);
-        // Fit to be a spare: the sender has its own link to `dst`, or is closer to it than we
-        // are. Anything else may be our own route coming back by way of a third node.
-        const Route* cur = routes_.find(adv.dst);
-        const bool spare_ok = adv.next_hop == adv.dst || (cur && adv.cost < cur->cost);
-        // A destination we just lost: believed from a node that hears it itself, or that is
-        // nearer to it than we ever were. Anything else is most likely our own old route.
-        const bool trusted = adv.next_hop == adv.dst || adv.cost < routes_.lost_cost(adv.dst) - 1e-4f;
-        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms, spare_ok, trusted);
+        routes_.offer(adv.dst, from, cand_cost, cand_hops, now_ms, adv.seq, adv.cost);
     }
     return waiting;
 }
@@ -97,7 +96,7 @@ bool Router::on_beacon(node_id_t from, float instant_q_rx, const Announce& a, ui
 bool Router::link_failed(node_id_t id, uint32_t now_ms) {
     const float before = neighbors_.tx_cost(id);
     if (!neighbors_.failed(id, now_ms, DISTRUST_PERIODS * period_ms_)) return false;
-    routes_.shift_via(id, neighbors_.tx_cost(id) - before);
+    routes_.shift_via(id, neighbors_.tx_cost(id) - before, true);
     return true;
 }
 
@@ -109,8 +108,8 @@ bool Router::link_answered(node_id_t id) {
 }
 
 uint8_t Router::reports_for(uint16_t room) const {
-    const uint16_t two_routes = 2 * ANNOUNCE_ROUTE_BYTES;
-    uint16_t n = room > two_routes ? (uint16_t)((room - two_routes) / ANNOUNCE_REPORT_BYTES) : 0;
+    const uint16_t kept = 3 * ANNOUNCE_ROUTE_BYTES;      // the routes keep room for three
+    uint16_t n = room > kept ? (uint16_t)((room - kept) / ANNOUNCE_REPORT_BYTES) : 0;
     if (n < 1) n = 1;
     const uint16_t most = room / ANNOUNCE_REPORT_BYTES, wait = neighbors_.told_below(TOLD_ENOUGH);
     if (wait > n) n = wait < most ? wait : most;
@@ -123,9 +122,11 @@ void Router::build_announce(Announce& out, uint16_t rotate, uint8_t max_reports,
     out.n_reports = 0;
     out.n_routes  = 0;
     out.caps      = NODE_CAPS;   // advertise what this firmware supports (Task 2)
+    out.seq       = seq_;
+    out.has_seq   = true;
 
     // A signed beacon with 16-byte ids has about 110 bytes for reports (18 each) and
-    // routes (35 each). Written in table order, the reports of five neighbours filled it
+    // routes (21 each). Written in table order, the reports of five neighbours filled it
     // and no route was advertised at all; with fewer, the same two routes went out every
     // time and the rest never did. So both lists rotate: at most `max_reports` reports
     // and, after them, the routes starting `rotate * routes_fit` places in, so each beacon
@@ -168,15 +169,27 @@ void Router::build_announce(Announce& out, uint16_t rotate, uint8_t max_reports,
     // First what we just lost, as unreachable (a hop count past the ceiling: every version reads
     // that as a withdrawal). With more of those than fit, they take turns.
     uint8_t n_gone = 0;
-    for (uint8_t i = 0; i < MAX_GONE; i++) if (routes_.gone_at(i)->used) n_gone++;
+    for (uint8_t i = 0; i < MAX_GONE; i++) if (routes_.gone_at(i)->used && routes_.gone_at(i)->tell) n_gone++;
     for (uint8_t k = 0; k < MAX_GONE && n_gone; k++) {
         const Gone* g = routes_.gone_at((uint8_t)((k + rotate) % MAX_GONE));
-        if (!g->used) continue;
+        if (!g->used || !g->tell) continue;
         out.routes[out.n_routes].dst      = g->dst;
-        out.routes[out.n_routes].next_hop = node_id_t{};
         out.routes[out.n_routes].cost     = COST_INF;
         out.routes[out.n_routes].hops     = (uint8_t)(MAX_HOPS + 1);
+        out.routes[out.n_routes].seq      = g->seq;
         out.n_routes++;
+    }
+
+    if (!tell_first_.is_zero()) {
+        const Route* r = routes_.find(tell_first_);
+        if (r) {
+            // Not relaying: no route is offered, but the count still goes out.
+            out.routes[out.n_routes].dst      = r->dst;
+            out.routes[out.n_routes].cost     = relay_ ? r->cost : COST_INF;
+            out.routes[out.n_routes].hops     = relay_ ? r->hops : (uint8_t)(MAX_HOPS + 1);
+            out.routes[out.n_routes].seq      = r->seq;
+            out.n_routes++;
+        }
     }
 
     uint8_t n_rt = 0;
@@ -192,9 +205,9 @@ void Router::build_announce(Announce& out, uint16_t rotate, uint8_t max_reports,
             if (!take) continue;
             const bool offer = relay_ || r->dst == my_id_;      // not relaying: only ourselves
             out.routes[out.n_routes].dst      = r->dst;
-            out.routes[out.n_routes].next_hop = offer ? r->next_hop : node_id_t{};
             out.routes[out.n_routes].cost     = offer ? r->cost : COST_INF;
             out.routes[out.n_routes].hops     = offer ? r->hops : (uint8_t)(MAX_HOPS + 1);
+            out.routes[out.n_routes].seq      = r->dst == my_id_ ? seq_ : r->seq;
             out.n_routes++;
         }
     }
@@ -214,7 +227,7 @@ void Router::tick(uint32_t now_ms, uint32_t neighbor_timeout_ms, uint32_t route_
     for (uint8_t i = 0; i < n; i++) {
         routes_.drop_via(removed[i]);  // immediate reroute, don't wait for timeout
     }
-    routes_.prune(now_ms, route_timeout_ms, GONE_PERIODS * period_ms_);
+    routes_.prune(now_ms, route_timeout_ms, GONE_PERIODS * period_ms_, FD_PERIODS * period_ms_);
 }
 
 } // namespace mesh
