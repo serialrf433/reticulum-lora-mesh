@@ -371,18 +371,24 @@ static __attribute__((noinline)) bool rxb_set(uint8_t how) {
 #endif
 }
 
-// Relaying and the transmit limit (`relay`, `duty`). No file: relays, no limit.
+// Relaying and the transmit limit (`relay`, `duty`). No file: relaying by role, no limit.
 // A node that does not relay passes on nothing for others, by route or by flood, and its
 // beacon names its routes as unreachable (Router::set_relay), so its neighbours stop sending
-// frames through it. It still
-// sends and receives its own. Meant for a node that moves: routes through it would go
-// stale as it drives off.
+// frames through it. It still sends and receives its own.
+// By role (`relay auto`, the default): a repeater relays, a companion does not. A companion
+// is with a person, often moving and often indoors: routes through it go stale, and with
+// every phone's node repeating, a busy place fills the air with copies. `relay on` or `off`
+// says it outright and is kept.
 static const char     OPT_PATH[] = "/agn_opt.cfg";
-static const uint32_t OPT_MAGIC  = 0x504F4741;   // "AGOP"
+static const uint32_t OPT_MAGIC  = 0x324F4741;   // "AGO2" (v0.26.0 wrote "AGOP" with relay 0/1 only: not read, so every node starts by role)
 struct __attribute__((packed)) OptStore { uint32_t magic; uint8_t relay; uint8_t duty; };
-static bool            relay_on = true;
+static const uint8_t   RELAY_OFF = 0, RELAY_ON = 1, RELAY_AUTO = 2;
+static uint8_t         relay_cfg = RELAY_AUTO;   // what was set
+static bool            relay_on = true;          // what holds now (relay_refresh)
 static mesh::DutyLimit duty;
 static uint32_t        relay_refused = 0;        // frames for others not passed on (`info`)
+static bool node_companion();
+static void relay_refresh() { relay_on = relay_cfg == RELAY_AUTO ? !node_companion() : relay_cfg == RELAY_ON; }
 static void opt_load() {
     OptStore rec;
     File f(InternalFS);
@@ -390,16 +396,18 @@ static void opt_load() {
     int n = f.read((void*)&rec, sizeof(rec));
     f.close();
     if (n != (int)sizeof(rec) || rec.magic != OPT_MAGIC) return;
-    relay_on = rec.relay != 0;
+    relay_cfg = rec.relay <= RELAY_AUTO ? rec.relay : RELAY_AUTO;
     duty.set(rec.duty, millis());
 }
 static __attribute__((noinline)) void opt_save() {
-    OptStore want; want.magic = OPT_MAGIC; want.relay = relay_on ? 1 : 0; want.duty = duty.percent();
+    OptStore want; want.magic = OPT_MAGIC; want.relay = relay_cfg; want.duty = duty.percent();
     store_save(OPT_PATH, &want, sizeof(want));
 }
 static const char* opt_line(char* l, size_t cap) {
-    snprintf(l, cap, "relay %s refused=%lu  duty %u%%%s waits=%lu", relay_on ? "on" : "off", (unsigned long)relay_refused,
-             (unsigned)duty.percent(), duty.limited() ? "" : " (no limit)", (unsigned long)duty.held());
+    relay_refresh();
+    snprintf(l, cap, "relay %s refused=%lu  duty %u%%%s waits=%lu  relay=%s", relay_on ? "on" : "off", (unsigned long)relay_refused,
+             (unsigned)duty.percent(), duty.limited() ? "" : " (no limit)", (unsigned long)duty.held(),
+             relay_cfg == RELAY_AUTO ? "auto" : "set");
     return l;
 }
 
@@ -1624,6 +1632,7 @@ static void send_beacon() {
         const uint16_t mr = router->reports_for(room);
         uint16_t nb = router->neighbors().count(); if (nb > mr) nb = mr;
         uint8_t  rf = (uint8_t)((room - nb * mesh::ANNOUNCE_REPORT_BYTES) / mesh::ANNOUNCE_ROUTE_BYTES);
+        relay_refresh();
         router->set_relay(relay_on);
         router->build_announce(ann, beacon_seq, (uint8_t)mr, rf);
         ann_len = mesh::announce_serialize(ann, frame + base, ann_cap);
@@ -2129,10 +2138,10 @@ static bool set_loc(const uint8_t* v) {
     loc_set(c);
     return true;
 }
-static bool set_relay(const uint8_t* v)   { relay_on = v[0] != 0; opt_save(); return true; }
+static bool set_relay(const uint8_t* v)   { relay_cfg = v[0] ? RELAY_ON : RELAY_OFF; relay_refresh(); opt_save(); return true; }
 static bool set_rxboost(const uint8_t* v) { return rxb_set(v[0]); }
 static bool set_duty(const uint8_t* v)    { if (!duty.set(v[0], millis())) return false; opt_save(); return true; }
-static int32_t now_relay()   { return relay_on ? 1 : 0; }
+static int32_t now_relay()   { relay_refresh(); return relay_on ? 1 : 0; }
 static int32_t now_duty()    { return duty.percent(); }
 static int32_t now_rxboost() {
 #if defined(AGN_RADIO_SX1276)
@@ -2157,7 +2166,7 @@ static const mesh::Setting SETTINGS[] = {
     { mesh::CTRL_SET_BATTCAL, mesh::SET_NUMBER, 2, "battcal", 0, 65535, set_battcal, nullptr,   nullptr },
     { mesh::CTRL_SET_POWER, mesh::SET_OTHER, 0, "power", 0, 0, set_power,   nullptr,     nullptr },
     // Since v0.26.0. These are reported in the settings list of a status reply.
-    { mesh::CTRL_SET_RELAY, mesh::SET_FLAG, 1, "relay", 0, 1, set_relay,   now_relay,   "relay [on|off]   (pass on frames for other nodes; off for a node that moves; saved)" },
+    { mesh::CTRL_SET_RELAY, mesh::SET_FLAG, 1, "relay", 0, 1, set_relay,   now_relay,   "relay [on|off|auto]   (pass on frames for other nodes; auto: a repeater does, a companion does not; saved)" },
     { mesh::CTRL_SET_RXBOOST, mesh::SET_NUMBER, 1, "rxboost", 0, 2, set_rxboost, now_rxboost, nullptr },
     { mesh::CTRL_SET_DUTY, mesh::SET_NUMBER, 1, "duty", 1, 100, set_duty,    now_duty,    "duty [<1-100>]   (the most of the time the node may transmit, percent; 100 = no limit; saved)" },
 };
@@ -4278,6 +4287,7 @@ static void handle_command(char* line) {
         uint8_t v[mesh::SET_VALUE_BYTES];
         char m[96];
         if (!st->help) { Serial.print("unknown cmd: "); Serial.println(cmd); return; }
+        if (a && st->key == mesh::CTRL_SET_RELAY && !strcmp(a, "auto")) { relay_cfg = RELAY_AUTO; relay_refresh(); opt_save(); a = nullptr; }
         if (a && !(mesh::setting_from_text(*st, a, v) && mesh::setting_apply(st, v))) { Serial.print("usage: "); Serial.println(st->help); return; }
         if (st->key == mesh::CTRL_SET_RELAY || st->key == mesh::CTRL_SET_DUTY) Serial.println(opt_line(m, sizeof(m)));
         else if (st->now) { snprintf(m, sizeof(m), "%s %ld", st->name, (long)st->now()); Serial.println(m); }
@@ -5012,6 +5022,7 @@ static void agn_loop_once() {
     // 4) Hop-by-hop ARQ: retransmit unacked frames / give up after the retry limit.
     if ((int32_t)(millis() - next_arq_ms) >= 0) {
         arq.tick(millis(), arq_resend, nullptr, arq_failed);
+        relay_refresh();                 // by role, and the role follows Bluetooth and RNode mode
         blind_tick();
         ping_tick();
         next_arq_ms = millis() + ARQ_TICK_MS;
