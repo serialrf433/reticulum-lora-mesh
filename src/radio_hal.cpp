@@ -272,6 +272,7 @@ void RadioHal::recover() {
     uint32_t now = millis();
     if (recover_failed_ && (int32_t)(now - recover_next_ms_) < 0) return;
     recover_count_++;
+    if (state_ == TX) tx_guard_.failed(now);     // a transmission that did not end
     // Before the chip is set up again: what it was doing, for how long, and what its lines say.
     snprintf(why_, sizeof(why_), "%s %s after %lu of %lu ms err=%d dio1=%d busy=%d irq=0x%lX",
              refused_ ? "refused" : "silent", state_ == TX ? "tx" : state_ == CAD ? "scan" : "rx",
@@ -340,6 +341,9 @@ void RadioHal::arm_rx() {
 bool RadioHal::send(const uint8_t* buf, uint16_t len) {
     if (state_ != RX || pend_len_ > 0) return false;  // a send is pending or in flight
     if (len == 0 || len > RADIO_MAX_FRAME) return false;
+    // A transmitter that keeps failing stays off the air (radio_watch.h). The frame is taken and
+    // dropped: handing it back would only fill the queue of a node that cannot send.
+    if (!tx_guard_.may_send(millis())) { tx_quiet_drops_++; return true; }
     // A DIO1 event is pending but unserviced (an RX completed since the last poll).
     // Starting a scan/transmit NOW would desync the state machine: the next poll()
     // would consume that stale flag as if it were OUR event — read a garbage CAD
@@ -414,6 +418,8 @@ void RadioHal::start_cad() {
 void RadioHal::start_pending_tx() {
     // FEM to full-PA before keying up (no-op without a FEM). arm_rx() returns it to
     // RX once the transmission completes (or on the failure path below).
+    // A frame parked before the node went quiet must not go out either.
+    if (!tx_guard_.may_send(millis())) { tx_quiet_drops_++; pend_len_ = 0; arm_rx(); return; }
     fem_set_tx(true);
     // startTransmit copies the frame into the radio FIFO synchronously, so the
     // pending slot frees as soon as the call returns.
@@ -422,6 +428,7 @@ void RadioHal::start_pending_tx() {
     pend_len_ = 0;
     if (st != RADIOLIB_ERR_NONE) {
         last_err_ = st;
+        tx_guard_.failed(millis());
         // Mirror the old send() failure path: recover into RX and drop the frame
         // (per-hop ARQ re-sends data; beacons have the next period).
         arm_rx();
@@ -474,6 +481,7 @@ bool RadioHal::poll() {
         // Transmission finished — release the radio and go back to listening.
         radio_.finishTransmit();
         tx_count_++;
+        tx_guard_.sent();
         arm_rx();
         return true;
     }

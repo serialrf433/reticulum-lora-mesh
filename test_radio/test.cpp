@@ -147,6 +147,35 @@ static void test_memory_card() {
 }
 #endif
 
+// ---- a transmitter whose transmissions never end goes quiet, tries again later, and recovers ----
+static void test_stuck_transmitter() {
+    printf("  stuck transmitter\n");
+    RadioHal r; FakeRadio& f = *FakeRadio::it; f.at_send = nullptr; f.at_listen = nullptr;
+    CHECK(r.begin(nullptr, radio_default_config()) == 0);
+    const uint8_t b[4] = { 1, 2, 3, 4 };
+    auto stuck = [&]() {                    // on the air, and the end never comes
+        const int sent = f.sends; const uint32_t restarts = r.recover_count();
+        CHECK(r.send(b, 4)); f.irq(); r.poll();
+        CHECK(f.sends == sent + 1);
+        now_ms += 20000; r.poll();
+        CHECK(r.recover_count() == restarts + 1);
+        now_ms += 100; r.poll();
+    };
+    for (int i = 0; i < mesh::TxGuard::FAILS_MAX; i++) { CHECK(!r.tx_guard().quiet()); stuck(); }
+    CHECK(r.tx_guard().quiet() && r.tx_guard().holds() == 1);
+    int sent = f.sends;
+    for (int i = 0; i < 5; i++) { CHECK(r.send(b, 4)); now_ms += 1000; r.poll(); }      // taken and dropped
+    CHECK(f.sends == sent && r.tx_quiet_drops() == 5 && !r.busy());
+    now_ms += mesh::TxGuard::QUIET_MIN_MS;
+    stuck();                                // the one try fails: quiet again, for twice as long
+    CHECK(r.tx_guard().quiet() && r.tx_guard().pause_ms() == 2 * mesh::TxGuard::QUIET_MIN_MS);
+    sent = f.sends; CHECK(r.send(b, 4)); CHECK(f.sends == sent);
+    now_ms += 2 * mesh::TxGuard::QUIET_MIN_MS;
+    send_one(r);                            // this one ends: all is forgotten
+    CHECK(!r.tx_guard().quiet() && r.tx_guard().fails() == 0);
+    send_one(r);
+}
+
 int main() {
 #if defined(LORA_FEM_EN)
     // Two versions of the Heltec V4: the amplifier pulls its enable line down (V4.2) or up (V4.3).
@@ -164,6 +193,7 @@ int main() {
 #ifdef AGN_SD_CS
     test_memory_card();
 #endif
+    test_stuck_transmitter();
     if (fails) { printf("  %d FAILED\n", fails); return 1; }
     return 0;
 }

@@ -3633,8 +3633,9 @@ static void print_info() {
              radio.tcxo() ? "tcxo" : "xtal", (long)radio.trim_hz());
     Serial.println(dl);
     const char* amp = radio.amplifier();
-    snprintf(dl, sizeof(dl), "radio restarts=%lu lateirq=%lu%s%s", (unsigned long)radio.recover_count(), (unsigned long)radio.late_irq_count(),
-             amp ? " amp=" : "", amp ? amp : "");
+    snprintf(dl, sizeof(dl), "radio restarts=%lu lateirq=%lu txfail=%u quiet=%s holds=%lu dropped=%lu%s%s", (unsigned long)radio.recover_count(), (unsigned long)radio.late_irq_count(),
+             (unsigned)radio.tx_guard().fails(), radio.tx_guard().quiet() ? "yes" : "no", (unsigned long)radio.tx_guard().holds(),
+             (unsigned long)radio.tx_quiet_drops(), amp ? " amp=" : "", amp ? amp : "");
     Serial.println(dl);
 #if defined(AGN_BOARD_HELTEC_V4_ESP32S3) || defined(AGN_BOARD_HELTEC_V3_ESP32S3)
     // Why this board last started. The chip keeps it; nothing is stored and nothing goes over the air.
@@ -5022,6 +5023,13 @@ static void agn_loop_once() {
                                (unsigned long)seen, radio.recover_failed() ? ", FAILED" : "", radio.recover_why());
           Serial.println(l);
           if (radio.recover_failed() >= 6) node_reboot();     // half a minute without a radio
+          static uint32_t held = 0;
+          if (radio.tx_guard().holds() != held) {
+              held = radio.tx_guard().holds();
+              snprintf(l, sizeof(l), "[radio] %u transmissions in a row did not end: keeping quiet for %lu s, then one try",
+                       (unsigned)radio.tx_guard().fails(), (unsigned long)(radio.tx_guard().pause_ms() / 1000));
+              Serial.println(l);
+          }
       } }
 #ifdef AGN_EVLOG
     { static uint32_t seen = 0;          // 'S' = the frame handed over at the last 'T' is now on air
