@@ -50,8 +50,9 @@ static Announce sample_announce() {
     a.reports[0] = {nid_from_u32(0xAAAAAAAAu), 0.80f, 3};
     a.reports[1] = {nid_from_u32(0xBBBBBBBBu), 0.20f, 7};
     a.n_reports = 2;
-    a.routes[0] = {nid_from_u32(0xAAAAAAAAu), nid_from_u32(0xAAAAAAAAu), 1.5f, 1};
-    a.routes[1] = {nid_from_u32(0xCCCCCCCCu), nid_from_u32(0xBBBBBBBBu), 3.25f, 2};
+    a.routes[0] = {nid_from_u32(0xAAAAAAAAu), 1.5f, 1, 5};
+    a.routes[1] = {nid_from_u32(0xCCCCCCCCu), 3.25f, 2, 0x1234};
+    a.seq = 0x0102;
     a.n_routes = 2;
     a.caps = CAP_SELECTIVE_ACK | CAP_SESSION_ADDR;
     return a;
