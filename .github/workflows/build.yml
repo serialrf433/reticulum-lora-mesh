@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0      # full history + tags so `git describe` yields a real version
                               # on main pushes too (shallow checkout degraded it to a bare SHA)
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Messages to and from stock LXMF, directly and through a relay
@@ -136,7 +136,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Radio set-up of every board against a simulated radio
         run: bash test_radio/run.sh
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Soak analyzer tests (idle-power verifier)
