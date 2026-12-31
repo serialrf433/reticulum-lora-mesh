@@ -68,6 +68,8 @@
   .bar > div { height:100%; width:0; background:var(--acc); transition:width .2s; }
   #log, #provLog { font-family:ui-monospace,monospace; font-size:11.5px; color:var(--dim); white-space:pre-wrap;
          background:#0b1118; border-radius:8px; padding:10px; max-height:200px; overflow:auto; margin-top:10px; }
+  #notesWarn { border:1px solid var(--warn); color:var(--warn); border-radius:8px; padding:8px 12px; font-weight:600; }
+  #notes ul { margin:4px 0 10px; padding-left:20px; }
   .pill { padding:2px 9px; border-radius:11px; font-size:12px; background:#26303d; color:var(--dim); }
   .pill.ok { color:var(--ok); } .pill.bad { color:var(--bad); } .pill.warn { color:var(--warn); }
   .mono { font-family:ui-monospace,monospace; }
@@ -129,6 +131,27 @@
         el.title = 'no ./fw/version.txt — local checkout? run scripts/refresh_web_fw.sh to stage firmware';
       });
   })();
+  // What is new: ./notes.json, newest first. Each entry: v, date, items[], and warn for a change
+  // that needs action (shown in a box of its own). Text only: nothing in it is taken as HTML.
+  function showNotes(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    var $ = function (id) { return document.getElementById(id); };
+    var items = function (ul, n) { (n.items || []).forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); }); };
+    var now = list[0];
+    $('notesHead').textContent = 'What is new in ' + now.v;
+    $('notesNow').textContent = ''; items($('notesNow'), now);
+    $('notesWarn').textContent = now.warn || ''; $('notesWarn').classList.toggle('hide', !now.warn);
+    var old = $('notesOld'); old.textContent = '';
+    list.slice(1).forEach(function (n) {
+      var h = document.createElement('b'); h.textContent = n.v + (n.date ? '  (' + n.date + ')' : ''); old.appendChild(h);
+      if (n.warn) { var w = document.createElement('p'); w.textContent = n.warn; old.appendChild(w); }
+      var ul = document.createElement('ul'); items(ul, n); old.appendChild(ul);
+    });
+    $('notes').classList.remove('hide');
+  }
+  window.addEventListener('DOMContentLoaded', function () {
+    fetch('notes.json', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(showNotes).catch(function () {});
+  });
 </script>
 <main>
 
@@ -181,6 +204,16 @@
         <input type="text" id="fwBase" value="" placeholder="firmware source (blank = ./fw/)" style="flex:1">
       </div>
     </details>
+    <div id="notes" class="hide">
+      <h3 id="notesHead">What is new</h3>
+      <p id="notesWarn" class="hide" role="alert"></p>
+      <ul id="notesNow" class="hint"></ul>
+      <details style="margin:6px 0 12px">
+        <summary class="hint" style="cursor:pointer;margin:0">Earlier versions</summary>
+        <div id="notesOld" class="hint"></div>
+        <p class="hint"><a href="https://github.com/thatSFguy/reticulum-lora-mesh/releases" target="_blank" rel="noopener">All releases, with full notes ↗</a></p>
+      </details>
+    </div>
     <div class="row">
       <button class="act primary" onclick="doFlash()">Connect &amp; flash →</button>
       <button class="act" onclick="setStep(3)">Already flashed: just set it up →</button>

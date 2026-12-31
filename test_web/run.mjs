@@ -107,6 +107,22 @@ const tests = {
     await until('!provConnected'); await click('provConnectUsb'); await until(`kissSaved === true`, 8000); assert.equal(mesh.kiss, false);
     await ev('markReady()'); await until('!provConnected'); assert.equal(mesh.kiss, true, 'Done leaves the node in RNode mode');
   },
+  async 'the release notes are shown, a breaking change in a box of its own'() {
+    await fresh(); await until(`!notes.classList.contains('hide')`);
+    const list = JSON.parse(fs.readFileSync(path.join(ROOT, 'web', 'notes.json'), 'utf8'));
+    assert.ok(list.length > 1 && list.every(n => /^\d+\.\d+\.\d+$/.test(n.v) && n.items.length), 'every entry has a version and at least one line');
+    assert.equal(await text('notesHead'), 'What is new in ' + list[0].v);
+    assert.equal(await ev(`notesNow.children.length`), list[0].items.length);
+    assert.equal(await ev(`notesWarn.classList.contains('hide')`), !list[0].warn);
+    assert.equal(await ev(`notesOld.querySelectorAll('b').length`), list.length - 1);
+    // Text only, and an entry without a warning shows none.
+    const asked = dialogs.length;
+    await ev(`showNotes([{ v: '9.9.9', items: ['<img src=x onerror=alert(1)>'] }, { v: '9.9.8', warn: 'careful', items: ['x'] }])`);
+    assert.equal(await ev(`notesWarn.classList.contains('hide')`), true);
+    assert.equal(await ev(`notesNow.querySelector('img')`), null);
+    assert.equal(await ev(`notesOld.querySelector('p').textContent`), 'careful');
+    assert.equal(dialogs.length, asked);
+  },
   async 'a downloaded UF2 has the release in its name'() {
     await fresh();
     const saved = v => ev(`(async () => { const f = window.fetch, c = HTMLAnchorElement.prototype.click; let n;
