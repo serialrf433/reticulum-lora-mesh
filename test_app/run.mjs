@@ -53,7 +53,7 @@ let startScript;
 /// A fresh page with empty storage; `start` sets the fake's snap, ports, ble, read, placed, fail.
 async function fresh(start = {}, storage = {}) {
   if (startScript) await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: startScript });
-  const src = `if (location.href.startsWith('http')) { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(storage)}); window.__START = ${JSON.stringify({ snap: F.mesh(), ...start })}; ${F.BACKEND} }`;
+  const src = `if (location.href.startsWith('http')) { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(storage)}); window.__START = ${JSON.stringify({ snap: F.mesh(), conf: F.conf(), graphs: F.graphs(), done: F.done(), ...start })}; ${F.BACKEND} }`;
   startScript = (await cdp('Page.addScriptToEvaluateOnNewDocument', { source: src })).identifier;
   await cdp('Page.navigate', { url: 'about:blank' }); await cdp('Page.navigate', { url: URL_ });
   await until(`document.readyState === 'complete' && window.fake && fake.calls.some(c => c[0] === 'placed_list') && typeof gw !== 'undefined' && !!gw`); await sleep(30);
@@ -85,6 +85,15 @@ const staged = o => sending({ phase: 'staged', have: 1834, text: 'Complete. Read
 const installing = (at, o, state) => sending({ phase: 'installing', have: 1834, text: 'The node holds the whole image.', eta_s: null, install: F.install(at, o, state) });
 const withNode = (id, o, snap = F.mesh()) => { Object.assign(snap.nodes[id], o); return snap; };
 
+/// The gateway and Ridge on firmware that knows the ping
+const pingMesh = (ping = null, o = {}) => { const s = F.mesh(o); s.nodes[GW].status.fw = '0.25.0'; s.nodes[NEAR].status.fw = '0.25.0'; s.nodes[FAR].status.fw = '0.25.0'; s.nodes[NEAR].ping = ping; return s; };
+const answeredPing = () => F.ping({ sent_ts: Math.floor(Date.now() / 1000) - 20, out: [F.hop({ id8: FAR.slice(0, 8), rssi: -97, snr: -4, blind: true }), F.hop({ id8: NEAR.slice(0, 8), rssi: -71, snr: 9 })], back: [F.hop({ id8: 'ABCD1234', rssi: -88, snr: 2 }), F.hop({ id8: GW.slice(0, 8), rssi: -60, snr: 11 })] });
+/// Ridge and Solar can go by radio and are behind; Solar is two hops away
+const queueMesh = (o = {}) => { const s = F.mesh(o); for (const id of [NEAR, FAR]) { s.nodes[id].status.board = 'rak-4631-nrf52840'; s.nodes[id].acl = 'allowed'; } s.nodes[FAR].status.batt_pct = 15; return s; };
+const ALERTS = () => [F.alert({ ts: Math.floor(Date.now() / 1000) - 600, text: 'Ridge has not been heard for 30 minutes.' }), F.alert({ ts: 1000, kind: 'battery', text: 'Barn: the battery is down to 18% (3.58 V).', over_ts: 5000 })];
+const choose = (sel, v) => ev(`(e => { e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('change')); })(document.querySelector(${JSON.stringify(sel)}))`);
+const event = (name, payload) => ev(`fake.on[${JSON.stringify(name)}]({ payload: ${JSON.stringify(payload)} })`);
+
 // Every situation a person can be in, for the tests that go through all of them.
 const STATES = {
   'no gateway': () => fresh({ snap: F.nothing(), ports: [F.port()], ble: [F.ble(), F.ble({ address: '11:22:33:44:55:66', name: 'RLM-New', paired: false })] }).then(() => click('#scan')),
@@ -96,6 +105,7 @@ const STATES = {
   'approved by id': () => fresh({ snap: withNode(FAR, { acl: 'allowed_id' }) }).then(() => pickNode(FAR)),
   'unverified node': () => fresh().then(() => pickNode(FAR)),
   'unapproved node': () => fresh().then(() => pickNode(NEW)),
+  'a node removed': () => fresh({ snap: F.mesh({ removed: { ['D4'.repeat(16)]: 1 } }) }),
   'power on trial': () => fresh({ snap: withNode(NEAR, { last: F.outcome({ what: 'Transmit power', result: 'provisional', dbm: 5, confirm_until: Math.floor(Date.now() / 1000) + 50 }) }) }).then(() => pickNode(NEAR)),
   'map': () => fresh({ placed: { [NEAR]: { lat: 37.8, lon: -122.4, ts: 1 } } }).then(() => press('Map')).then(() => ev(`selected = '${NEAR}'; setKey = null; render()`)),
   'placing a node': () => fresh().then(() => press('Map')).then(() => press('Place', '#tray')),
@@ -108,6 +118,14 @@ const STATES = {
   'installing': () => fresh({ snap: installing(1) }).then(() => click('#tab-fw')),
   'new firmware on trial': () => fresh({ snap: installing(4, { mood: 'good', title: 'The node runs 0.20.0', trial_until: Math.floor(Date.now() / 1000) + 400 }) }).then(() => click('#tab-fw')),
   'install went back': () => fresh({ snap: installing(3, { mood: 'warn', title: 'The node went back to its old firmware', over: true }, 'bad') }).then(() => click('#tab-fw')),
+  'a ping answered': () => fresh({ snap: pingMesh(answeredPing()), pings: [F.pingRow({ ts: 1000, out: answeredPing().out, back: answeredPing().back }), F.pingRow({ ts: 900, ms: null })] }).then(() => pickNode(NEAR)).then(() => click('#pingold summary')).then(() => until(`!!document.querySelector('#pingrows table')`)),
+  'a ping not answered': () => fresh({ snap: pingMesh(F.ping({ sent_ts: Math.floor(Date.now() / 1000) - 50, state: 'no answer', ms: null, silent: true })) }).then(() => pickNode(NEAR)),
+  'several nodes question': () => fresh({ snap: queueMesh(), fwver: '0.25.0' }).then(() => click('#tab-fw')).then(() => press('Update several nodes…')),
+  'connecting again': () => fresh({ snap: F.mesh({ running: false, retrying: 'it is not plugged in' }) }),
+  'alerts dialog': () => fresh({ alerts: ALERTS() }).then(() => click('#alertbtn')),
+  'settings dialog': () => fresh().then(() => click('#setbtn')),
+  'a newer version': () => fresh({ update: F.update() }).then(() => until(`!document.querySelector('#updbar').hidden`)),
+  'install question over USB': () => fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })] }).then(() => press('Install firmware…')).then(() => choose('#fl-board', 'heltec-v4-esp32s3')),
   'key dialog': () => fresh().then(() => click('#keybtn')),
   'about dialog': () => fresh().then(() => click('#aboutbtn')),
   'node read over USB': () => fresh({ snap: F.nothing(), ports: [F.port()], read: F.nodeRead({ node: F.info() }) }).then(() => press('Read')),
@@ -171,13 +189,73 @@ const tests = {
   },
 
   // ---- settings ----
+  async 'relay, transmit limit and receive gain: shown and sent on firmware that has them'() {
+    const m = F.mesh(); m.nodes[NEAR].status.settings = F.settings({ lowbatt: [3400, 3750], beacon_s: 30, sleep: true, relay: false, duty: 25, rxboost: true });
+    await fresh({ snap: m }); await pickNode(NEAR);
+    assert.deepEqual(await ev(`['s-relay', 's-duty', 's-rxboost'].map(i => document.getElementById(i).value)`), ['0', '25', 'on']);
+    assert.match(await text('#settings'), /Now: off\. Turn it off on a node that moves/); assert.match(await text('#settings'), /Now: 25 % of the time/);
+    await ev(`document.getElementById('s-relay').value = '1'`); await click('[data-send=relay]');
+    await type('#s-duty', '10'); await click('[data-send=duty]');
+    await ev(`document.getElementById('s-rxboost').value = 'default'`); await click('[data-send=rxboost]');
+    await type('#s-duty', '0'); await click('[data-send=duty]'); assert.match(await text('#setmsg'), /1 to 100/);
+    assert.deepEqual((await calls('node_command')).map(c => [c.what, c.value]), [['relay', true], ['duty', 10], ['rxboost', 'default']]);
+  },
+  async 'relay, transmit limit and receive gain: off for a node that does not report them'() {
+    await fresh(); await pickNode(NEAR);                     // firmware before 0.26.0
+    assert.deepEqual(await ev(`['relay', 'duty', 'rxboost'].map(w => document.querySelector('[data-send=' + w + ']').disabled)`), [true, true, true]);
+    assert.match(await text('#settings'), /firmware before v0\.26\.0/);
+    assert.equal(await ev(`document.querySelector('[data-send=sleep]').disabled`), false);
+    // a radio chip without the boost: the other two work
+    const m = F.mesh(); m.nodes[NEAR].status.settings = F.settings({ relay: true, duty: 100, rxboost: null });
+    await fresh({ snap: m }); await pickNode(NEAR);
+    assert.deepEqual(await ev(`['relay', 'duty', 'rxboost'].map(w => document.querySelector('[data-send=' + w + ']').disabled)`), [false, false, true]);
+    assert.match(await text('#settings'), /radio has none/); assert.match(await text('#settings'), /Now: none\./);
+  },
   async 'settings show what the node reports, and are sent as typed'() {
     await fresh(); await pickNode(NEAR);
     assert.deepEqual(await ev(`['s-cut', 's-res', 's-beacon', 's-sleep'].map(i => document.getElementById(i).value)`), ['3400', '3750', '30', '1']);
     await type('#s-name', 'Hilltop'); await click('[data-send=name]'); await type('#s-power', '10'); await click('[data-send=power]');
     await type('#s-cut', '3200'); await click('[data-send=lowbatt][data-val="1"]'); await click('[data-send=lowbatt][data-val="0"]');
+    await type('#s-batt', '3,65'); await click('[data-send=battcal]');
     const sent = (await calls('node_command')).map(c => [c.id, c.what, c.value]);
-    assert.deepEqual(sent, [[NEAR, 'name', 'Hilltop'], [NEAR, 'power', '10'], [NEAR, 'lowbatt', { cutoff: 3200, resume: 3500 }], [NEAR, 'lowbatt', { cutoff: 0, resume: 0 }]]);
+    assert.deepEqual(sent, [[NEAR, 'name', 'Hilltop'], [NEAR, 'power', '10'], [NEAR, 'lowbatt', { cutoff: 3200, resume: 3500 }], [NEAR, 'lowbatt', { cutoff: 0, resume: 0 }], [NEAR, 'battcal', 3650]]);
+  },
+  async 'a lowered power can be kept from beside the power field'() {
+    const trial = (left) => withNode(NEAR, { last: F.outcome({ what: 'Transmit power', value: '5 dBm', result: 'provisional', dbm: 5, confirm_until: Math.floor(Date.now() / 1000) + left }) });
+    await fresh(); await pickNode(NEAR); assert.equal(await text('#s-trial'), '');
+    await emit(trial(50)); assert.match(await text('#s-trial'), /on trial.*Keep 5 dBm/); assert.match(await text('#dinfo'), /Keep 5 dBm/);
+    await click('#s-trial .keepnow'); assert.deepEqual(await calls('node_command'), [{ id: NEAR, what: 'confirm', value: 5 }]);
+    await emit(trial(-5)); assert.match(await text('#s-trial'), /was not kept/); assert.equal(await ev(`document.querySelectorAll('.keepnow').length`), 0);
+  },
+  async 'a power set here can be saved on the node'() {
+    await fresh(); await pickNode(NEAR); assert.equal(await ev(`!!document.querySelector('#savepower')`), false);
+    await emit(withNode(NEAR, { power_kept: 20, last: F.outcome({ what: 'Transmit power', value: '20 dBm', result: 'applied', dbm: 20 }) }));
+    assert.match(await text('#s-trial'), /Save 20 dBm on the node/);
+    await click('#savepower'); assert.deepEqual(await calls('node_command'), [{ id: NEAR, what: 'savepower', value: 20 }]);
+    await emit(withNode(NEAR, { power_kept: null, last: F.outcome({ what: 'Save transmit power', value: '20 dBm', result: 'applied' }) }));
+    assert.equal(await ev(`!!document.querySelector('#savepower')`), false); assert.match(await text('#dinfo'), /Save transmit power: 20 dBm — applied/);
+  },
+  async 'each direction of a link shows its own signal under its own column'() {
+    const s = withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', nbrs: [F.nbr({ id: OLD, rssi: -47, snr: 12 })] }) });
+    s.nodes[OLD].status = F.status({ id: OLD, nbrs: [F.nbr({ id: NEAR, rssi: -35, snr: 9 })] });
+    await fresh({ snap: s }); await pickNode(NEAR);
+    const cells = await ev(`[...document.querySelectorAll('#dinfo table tbody tr:first-child td')].map(td => td.innerText.replace(/\\s+/g, ' '))`);
+    assert.equal(cells.length, 3); assert.match(cells[1], /-47 dBm · 12 dB/); assert.match(cells[2], /-35 dBm · 9 dB/); assert.doesNotMatch(await text('#dinfo'), /there:|Signal/);
+  },
+  async 'the list marks nodes behind the newest build'() {
+    const s = F.mesh(); s.nodes[NEAR].status.fw = '0.24.4'; s.nodes[FAR].status.fw = '0.24.4-3-gabc1234'; s.nodes[OLD].status.fw = '0.24.2-11-g8d0';
+    await fresh({ snap: s }); await ev(`fake.fwver = '0.24.4'; fwVerAt -= 301000`); await emit(s);
+    await until(`!!document.querySelector('#leftbd tr[data-id="${OLD}"] td:nth-child(4) .tag')`);
+    const cell = (id) => ev(`document.querySelector('#leftbd tr[data-id="${id}"] td:nth-child(4)').innerText.replace(/\\s+/g, ' ')`);
+    assert.doesNotMatch(await cell(NEAR), /update|differs/); assert.doesNotMatch(await cell(FAR), /update|differs/, 'a newer build is not behind');
+    assert.match(await cell(OLD), /0\.24\.2-11 update/);
+  },
+  async 'a signal reading that is minutes old shows its age'() {
+    const s = withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', nbrs: [F.nbr({ id: OLD, rssi: -84, snr: 8, age_s: 312 }), F.nbr({ id: FAR, rssi: -40, snr: 11, age_s: 7 })] }) });
+    await fresh({ snap: s }); await pickNode(NEAR);
+    const rows = await ev(`[...document.querySelectorAll('#dinfo table tbody tr')].map(tr => tr.children[1].innerText.replace(/\\s+/g, ' '))`);
+    assert.match(rows[0], /-84 dBm · 8 dB · 5 min ago/); assert.match(rows[1], /-40 dBm · 11 dB$/);
+    assert.equal(await ev(`document.querySelectorAll('#dinfo table .old').length`), 1);
   },
   async 'a node without a cut-off starts at 3300 / 3600'() {
     await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Ridge', settings: F.settings() }) }) }); await pickNode(NEAR);
@@ -185,6 +263,7 @@ const tests = {
   },
   async 'bad values are refused before anything is sent'() {
     await fresh(); await pickNode(NEAR); await type('#s-cut', '2000'); await click('[data-send=lowbatt][data-val="1"]'); assert.match(await text('#setmsg'), /2800 to 4000/);
+    await type('#s-batt', '365'); await click('[data-send=battcal]'); assert.match(await text('#setmsg'), /2\.5 to 4\.5 V/);
     await type('#s-loc', 'nowhere'); await click('[data-send=loc]'); assert.match(await text('#setmsg'), /not a map cell/); assert.deepEqual(await calls('node_command'), []);
   },
   async 'typing is not lost when news arrives'() {
@@ -203,6 +282,201 @@ const tests = {
     assert.deepEqual(await calls('node_approve'), [{ id: NEW, allow: true }, { id: FAR, allow: true }]);
     await emit(withNode(FAR, { acl: 'allowed_id' })); assert.match(await text('#leftbd'), /approved by id/); await press('Stop approving this node'); assert.equal((await calls('node_approve'))[2].allow, false);
   },
+  async 'the list says whether a node repeats, beside its role and hops'() {
+    const set = relay => F.settings({ relay, duty: 100, rxboost: true });
+    await fresh({ snap: withNode(NEAR, { hops: 2, status: F.status({ id: NEAR, fw: '0.26.1', role: 'companion', settings: set(false) }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion \(non-repeating\) - 2 hops/);
+    await pickNode(NEAR); assert.match(await text('#dinfo'), /Role Companion \(non-repeating\)/);
+    await fresh({ snap: withNode(NEAR, { hops: 1, status: F.status({ id: NEAR, fw: '0.26.1', role: 'companion', settings: set(true) }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion \(repeating\) - 1 hop/);
+    // firmware before 0.26.0 does not say, and always repeats
+    await fresh({ snap: withNode(NEAR, { hops: 1, status: F.status({ id: NEAR, fw: '0.20.0', role: 'repeater' }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Repeater \(repeating\) - 1 hop/);
+  },
+  async 'a node can be hidden and shown again, or removed in two clicks'() {
+    for (const snap of [F.mesh(), { ...F.mesh({ key_pub: null }), running: false, gateway: null }]) {
+      await fresh({ snap }); await pickNode(OLD); await click('#hidenode'); assert.deepEqual(await calls('node_remove'), [{ id: OLD, remove: true }]);
+      assert.doesNotMatch(await text('#leftbd table'), /Barn/); assert.match(await text('#removed'), /Hidden: Barn/); assert.ok(!await seen('#rmnode'));
+      await press('show again'); assert.match(await text('#leftbd table'), /Barn/); assert.ok(!await seen('#removed'));
+      // removed: gone without a line below the list; the native side brings it back when it is heard
+      await fresh({ snap }); await pickNode(OLD); await click('#rmnode'); assert.deepEqual(await calls('node_remove'), []); assert.match(await text('#rmnode'), /Click again/);
+      await emit(snap); assert.match(await text('#rmnode'), /Click again/, 'a fresh report must not undo the first click');
+      await click('#rmnode'); assert.deepEqual(await calls('node_remove'), [{ id: OLD, remove: true, forget: true }]);
+      assert.doesNotMatch(await text('#leftbd table'), /Barn/); assert.ok(!await seen('#removed')); assert.ok(!await seen('#rmnode'));
+    }
+    await fresh(); await pickNode(GW); assert.ok(!await seen('#rmnode'), 'the gateway in use cannot be removed');
+    await fresh({ fail: { node_remove: 'A firmware update to this node is running' } }); await pickNode(NEAR); await click('#rmnode'); await click('#rmnode'); assert.match(await text('#rmmsg'), /update to this node/); assert.match(await text('#leftbd table'), /Ridge/);
+  },
+  async 'the window opens inside the screen'() { assert.ok(WIN.preventOverflow && WIN.center); },
+  // ---- reconnecting ----
+  async 'a lost gateway: the app says it keeps trying, why, and can be told to stop'() {
+    await fresh(); await emit(F.mesh({ running: false, retrying: 'it is not plugged in', error: 'Lost the USB connection' }));
+    assert.match(await text('#gwbar'), /Connecting to the gateway again.*not plugged in/); assert.match(await text('#leftbd'), /Ridge/); assert.equal(await text('#gwstop'), 'Stop trying');
+    await click('#gwstop'); assert.equal((await calls('gateway_stop')).length, 1);
+    await emit(F.mesh({ running: false })); assert.match(await text('#gwbar'), /No gateway/); assert.ok(!await seen('#gwstop'));
+    await emit(F.mesh()); assert.equal(await text('#gwstop'), 'Stop gateway');
+  },
+  async 'a board plugged in is read, but not while the app reconnects or installs'() {
+    await fresh({ snap: F.nothing(), read: F.nodeRead({ node: F.info() }) }); await ev(`fake.plug(${JSON.stringify([F.port()])})`); await sleep(60); assert.equal((await calls('read_node')).length, 1);
+    await fresh({ snap: F.mesh({ running: false, retrying: 'it is not plugged in' }) }); await ev(`fake.plug(${JSON.stringify([F.port()])})`); await sleep(60); assert.deepEqual(await calls('read_node'), []);
+    await fresh({ snap: F.nothing(), ports: [F.port()] }); await press('Install firmware…'); await ev(`fake.plug(${JSON.stringify([F.port(), F.port({ name: 'COM8' })])})`); await sleep(60); assert.deepEqual(await calls('read_node'), []);
+  },
+  // ---- alerts ----
+  async 'alerts: counted while they last, read once, listed with their end'() {
+    await fresh(); assert.equal(await text('#alertbtn'), 'Alerts'); await click('#alertbtn'); assert.match(await text('#alertlist'), /None so far/); await click('#alertclose');
+    await event('alerts', ALERTS()); assert.equal(await text('#alertbtn'), 'Alerts (1)'); assert.ok(await ev(`document.querySelector('#alertbtn').classList.contains('fresh')`));
+    await click('#alertbtn'); assert.match(await text('#alertlist'), /now Ridge has not been heard for 30 minutes.*Barn.*over/); assert.ok(!await ev(`document.querySelector('#alertbtn').classList.contains('fresh')`));
+    await event('alerts', ALERTS().map(a => ({ ...a, over_ts: 9 }))); assert.doesNotMatch(await text('#alertlist'), /now Ridge/); assert.equal(await text('#alertbtn'), 'Alerts');
+    await fresh({ alerts: [F.alert({ ts: 5, text: '<img src=x onerror=alert(1)>' })] }); await click('#alertbtn'); assert.match(await text('#alertlist'), /<img/);
+  },
+  async 'alerts: the list can be cleared'() {
+    await fresh(); await click('#alertbtn'); assert.ok(!await seen('#alertclear'), 'nothing to clear'); await click('#alertclose');
+    await fresh({ alerts: ALERTS() }); assert.equal(await text('#alertbtn'), 'Alerts (1)'); await click('#alertbtn'); assert.match(await text('#alertnote'), /still lasts is not told a second time/);
+    await click('#alertclear'); assert.deepEqual(await calls('alerts_clear'), [{}]); assert.match(await text('#alertlist'), /None so far/); assert.ok(!await seen('#alertclear')); assert.equal(await text('#alertbtn'), 'Alerts');
+    await event('alerts', [ALERTS()[0]]); assert.match(await text('#alertlist'), /now Ridge/, 'the next trouble shows'); assert.ok(await seen('#alertclear'));
+    await fresh({ alerts: ALERTS(), fail: { alerts_clear: 'The history could not be written' } }); await click('#alertbtn'); await click('#alertclear'); assert.match(await text('#alertnote'), /could not be written/); assert.match(await text('#alertlist'), /Ridge/);
+  },
+  async 'light or dark is chosen in the settings and kept for the next start'() {
+    const bg = () => ev(`getComputedStyle(document.documentElement).backgroundColor`), LIGHT = 'rgb(243, 245, 247)', DARK = 'rgb(17, 22, 27)';
+    await fresh(); assert.equal(await bg(), LIGHT); await click('#setbtn'); assert.equal(await ev(`document.getElementById('c-theme').value`), 'system');
+    await choose('#c-theme', 'dark'); assert.equal(await bg(), LIGHT, 'not before Save'); await click('#confsave'); assert.equal(await bg(), DARK);
+    assert.equal((await calls('settings_set'))[0].value.theme, 'dark'); assert.equal(await ev(`localStorage.getItem('theme')`), 'dark');
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    try {
+      await fresh({ conf: F.conf({ theme: 'light' }) }, { theme: 'light' }); assert.equal(await bg(), LIGHT, 'light on a dark computer');
+      await fresh(); assert.equal(await bg(), DARK, 'as the computer is set');
+      await fresh({ conf: F.conf({ theme: 'system' }) }, { theme: 'dark' }); assert.equal(await bg(), DARK, 'what the settings say wins over what was kept'); assert.equal(await ev(`localStorage.getItem('theme')`), null);
+    } finally { await cdp('Emulation.setEmulatedMedia', { features: [] }); }
+    await fresh({ conf: F.conf({ theme: 'dark' }) }, { theme: 'dark' }); assert.equal(await bg(), DARK); await pickNode(NEAR);
+    assert.equal(await ev(`getComputedStyle(document.querySelector('#rightbd')).color`), 'rgb(228, 233, 238)');
+  },
+  async 'marked text stays marked when news arrives'() {
+    const mark = sel => ev(`(e => { const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return String(s); })(document.querySelector(${JSON.stringify(sel)}))`);
+    const marked = () => ev(`String(getSelection())`);
+    await fresh(); await pickNode(NEAR); const id = await mark('#dinfo .id'); assert.equal(id, NEAR);
+    await emit(withNode(NEAR, { status_ts: 5 })); await ev(`gw.now += 60; renderNetTable(); renderDetail()`); assert.equal(await marked(), NEAR, 'in the details');
+    await ev(`getSelection().removeAllRanges()`); await emit(withNode(NEAR, { missed_in_row: 3 })); assert.match(await text('#dinfo'), /no answer ×3/, 'drawn again once nothing is marked');
+    const cell = await mark(`#leftbd tr[data-id="${OLD}"] td.n[title]`); assert.match(cell, /0\.18\.0/);
+    await emit(withNode(OLD, { missed_in_row: 9 })); assert.equal(await marked(), cell, 'in the list');
+    await ev(`getSelection().removeAllRanges()`); await emit(withNode(OLD, { missed_in_row: 9 })); assert.match(await text('#leftbd'), /no answer ×9/);
+    await click('#tab-fw'); await pickNode(NEAR); const fwid = await mark('#fwform .id'); await emit(sending()); assert.equal(await marked(), fwid, 'on the firmware tab'); assert.match(await text('#fwprog'), /612 of 1834/, 'the progress still moves');
+  },
+  async 'the newest build is asked for again, not kept from the start'() {
+    await fresh(); await click('#tab-fw'); await pickNode(NEAR); await until(`document.querySelector('#fwver').textContent === 'newest build: 0.20.0'`);
+    await ev(`fake.fwver = '0.24.1'`); await emit(F.mesh()); await sleep(60); assert.equal(await text('#fwver'), 'newest build: 0.20.0', 'not with every report');
+    await click('#tab-net'); await click('#tab-fw'); await until(`document.querySelector('#fwver')?.textContent === 'newest build: 0.24.1'`);
+    await ev(`fake.fwver = '0.24.2'; fwVerAt -= 301000`); await emit(F.mesh()); await until(`document.querySelector('#fwver').textContent === 'newest build: 0.24.2'`);
+    await ev(`fake.fail.fw_version = 'offline'; fwVerAt -= 301000`); await emit(F.mesh()); await sleep(60); assert.equal(await text('#fwver'), 'newest build: 0.24.2', 'the last known stays when the page cannot be reached');
+  },
+  async 'a board with its own messenger is a companion with no role to set'() {
+    const deck = F.info({ board: 'lilygo-tdeck-esp32s3', role: 'repeater', name: 'Deck' });   // firmware before 0.24.1 calls it a repeater
+    await fresh({ snap: { ...F.nothing(), key_pub: F.mesh().key_pub }, ports: [F.port({ family: 'esp32' })], read: F.nodeRead({ node: deck }), done: F.done() }); await press('Read');
+    assert.match(await text('#readbd'), /Role Companion: it has its own messenger/); assert.ok(!await seen('#su-role')); assert.match(await text('#setup'), /none to set: this board has its own messenger/);
+    await type('#su-name', 'Pocket'); await click('#su-go'); assert.deepEqual(await calls('node_setup'), [{ port: 'COM7', plan: { name: 'Pocket', role: '', trust: true } }]);
+    await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Deck', board: 'lilygo-tdeck-esp32s3', role: 'repeater' }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion/); await pickNode(NEAR); assert.match(await text('#dinfo'), /Role Companion \(repeating\) · its own messenger/);
+    assert.match(await text(`#leftbd tr[data-id="${OLD}"]`), /Repeater/, 'other boards as they report');
+  },
+  // ---- the app's settings ----
+  async 'settings of the app are shown, changed and refused with the reason'() {
+    await fresh({ conf: F.conf({ silent_min: 45, notify: false }) }); await click('#setbtn');
+    assert.deepEqual(await ev(`['c-silent-min', 'c-batt-pct', 'c-noise-db'].map(i => document.getElementById(i).value)`), ['45', '20', '10']);
+    assert.deepEqual(await ev(`['c-reconnect', 'c-background', 'c-notify', 'c-silent'].map(i => document.getElementById(i).checked)`), [true, false, false, true]);
+    await click('#c-background'); await type('#c-batt-pct', '35'); await click('#confsave');
+    assert.deepEqual(await calls('settings_set'), [{ value: F.conf({ silent_min: 45, notify: false, background: true, batt_pct: 35 }) }]); assert.ok(!await seen('#confdlg'));
+    await click('#setbtn'); assert.equal(await ev(`document.getElementById('c-batt-pct').value`), '35'); await type('#c-batt-pct', '50'); await click('#confno'); assert.equal((await calls('settings_set')).length, 1);
+    await fresh({ fail: { settings_set: 'Battery below: 5 to 80%' } }); await click('#setbtn'); await click('#confsave'); assert.match(await text('#confmsg'), /5 to 80%/); assert.ok(await seen('#confdlg'));
+  },
+  async 'the history can be saved as a table'() {
+    await fresh(); await click('#setbtn'); await click('#export'); assert.match(await text('#exportmsg'), /Saved as C:.Users.me.Downloads.RLM-history-1.csv/);
+    await fresh({ fail: { history_export: 'Could not write it' } }); await click('#setbtn'); await click('#export'); assert.match(await text('#exportmsg'), /Could not write/);
+  },
+  // ---- newer versions ----
+  async 'a newer version is said once a day, can be opened or skipped'() {
+    await fresh({ update: F.update() }); await until(`!document.querySelector('#updbar').hidden`); assert.match(await text('#updbar'), /RLM 9.9.9 is out/);
+    await click('#updget'); assert.deepEqual(await calls('open_page'), [{ url: F.update().url }]); await click('#updno'); assert.ok(!await seen('#updbar'));
+    const today = String(Math.floor(Date.now() / 1000) - 3600);
+    await fresh({ update: F.update() }, { updasked: today }); await sleep(60); assert.deepEqual(await calls('update_check'), []); assert.ok(!await seen('#updbar'));
+    await click('#aboutbtn'); await click('#updask'); assert.match(await text('#updmsg'), /9.9.9 is out/);
+    await fresh({ update: F.update() }, { updskip: '9.9.9' }); await sleep(60); assert.ok(!await seen('#updbar'), 'skipped');
+    await fresh({ conf: F.conf({ update_check: false }) }); await sleep(60); assert.deepEqual(await calls('update_check'), []);
+    await click('#aboutbtn'); await click('#updask'); assert.match(await text('#updmsg'), /newest version/);
+  },
+  // ---- graphs ----
+  async 'a node shows its battery and noise over time'() {
+    await fresh(); await pickNode(NEAR); await until(`document.querySelectorAll('#graphs svg').length === 2`);
+    assert.deepEqual(await calls('node_history'), [{ id: NEAR, days: 7 }]);
+    assert.match(await text('#g-batt'), /Battery lowest 3\.\d\d V, highest 4\.\d\d V/); assert.match(await text('#g-noise'), /Noise lowest -1\d\d dBm, highest -84 dBm/);
+    assert.equal(await ev(`document.querySelectorAll('#g-batt path.line').length`), 2, 'no line across the day without readings');
+    // everything drawn is inside the picture
+    assert.deepEqual(await ev(`[...document.querySelectorAll('#graphs svg')].flatMap(s => { const b = s.getBoundingClientRect(); return [...s.querySelectorAll('text, path, circle:not([visibility])')].filter(e => { const r = e.getBoundingClientRect(); return r.left < b.left - 1 || r.right > b.right + 1 || r.top < b.top - 1 || r.bottom > b.bottom + 1; }).map(e => e.textContent || e.tagName); })`), []);
+    await click('#gdays [data-d="1"]'); assert.deepEqual((await calls('node_history'))[1], { id: NEAR, days: 1 });
+  },
+  async 'pointing at a graph, or the arrow keys, give the value and time'() {
+    await fresh(); await pickNode(NEAR); await until(`document.querySelectorAll('#graphs svg').length === 2`);
+    const p = await ev(`(() => { const e = document.querySelector('#g-batt svg'); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 3, r.y + 50]; })()`);
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p[0], y: p[1] }); assert.match(await text('#g-batt .gtip'), /^\d\.\d\d V .*\d\d/);
+    const before = await text('#g-batt .gtip'); await ev(`(() => { const e = document.querySelector('#g-batt svg'); for (let i = 0; i < 5; i++) e.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' })); })()`); assert.notEqual(await text('#g-batt .gtip'), before);
+    await ev(`document.querySelector('#graphs details').open = true`); assert.ok(await ev(`document.querySelectorAll('#g-table tbody tr').length`) > 150);
+  },
+  async 'graphs with nothing or one reading, and of the node chosen last'() {
+    const none = { ...F.graphs(), batt: [], noise: [] }; await fresh({ graphs: none }); await pickNode(NEAR); await until(`/no readings/.test(document.querySelector('#g-batt').textContent)`); assert.match(await text('#g-noise'), /node firmware 0.22.0-2/);
+    await fresh({ graphs: { ...none, batt: F.graphs().batt.slice(-1) } }); await pickNode(NEAR); await until(`!!document.querySelector('#g-batt svg')`); assert.doesNotMatch(await ev(`document.querySelector('#graphs').innerHTML`), /NaN|undefined|Infinity/);
+    await fresh(); await pickNode(NEAR); await pickNode(FAR); await sleep(60); assert.equal(await ev(`document.querySelector('#graphs').dataset.id`), FAR); assert.equal((await calls('node_history')).at(-1).id, FAR);
+    // a fresh report of the mesh leaves the graphs alone
+    await ev(`document.querySelector('#g-batt').dataset.mark = '1'`); await emit(F.mesh()); assert.equal(await ev(`document.querySelector('#g-batt').dataset.mark`), '1');
+  },
+  // ---- a new node over USB ----
+  async 'a node read over USB can be set up: name, role, key'() {
+    const start = { ports: [F.port()], read: F.nodeRead({ node: F.info() }), done: F.done({ pin: '123456' }) };
+    await fresh({ snap: { ...F.nothing(), key_pub: F.mesh().key_pub }, ...start }); await press('Read'); assert.equal(await ev(`document.getElementById('su-role').value`), 'repeater');
+    await type('#su-name', 'Porch'); await choose('#su-role', 'companion'); await click('#su-go');
+    assert.deepEqual(await calls('node_setup'), [{ port: 'COM7', plan: { name: 'Porch', role: 'companion', trust: true } }]); assert.match(await text('#su-msg'), /Done.*PIN 123456/);
+    await fresh({ snap: F.nothing(), ...start }); await press('Read'); assert.ok(!await enabled('#su-trust')); assert.match(await text('#setup'), /Load the controller key first/);
+    await type('#su-name', ' '); await choose('#su-role', ''); await click('#su-go'); assert.match(await text('#su-msg'), /Nothing to set/); assert.deepEqual(await calls('node_setup'), []);
+    await fresh({ snap: F.nothing(), ...start, fail: { node_setup: 'The node did not confirm the name.' } }); await press('Read'); await click('#su-go'); assert.match(await text('#su-msg'), /did not confirm/); assert.ok(await enabled('#su-go'));
+    await fresh({ snap: F.nothing(), ble: [F.ble()], read: F.nodeRead({ node: F.info() }) }); await click('#scan'); await press('Read'); assert.ok(!await seen('#setup'), 'set-up is over USB only');
+  },
+  async 'firmware goes on a board over USB, then it can be set up'() {
+    await fresh({ snap: F.nothing(), ports: [F.port({ serial: 'S1' })], read: F.nodeRead({ node: F.info() }) }); await press('Install firmware…');
+    assert.match(await text('#fl-ver'), /0\.20\.0/); assert.ok(!await enabled('#fl-go')); assert.ok(!await seen('#fl-erase')); assert.match(await text('#fl-board'), /RAK WisBlock 4631/); assert.doesNotMatch(await text('#fl-board'), /T-Deck/);
+    await choose('#fl-board', 'rak-4631-nrf52840'); await click('#fl-go'); assert.deepEqual(await calls('node_flash'), [{ port: 'COM7', board: 'rak-4631-nrf52840', erase: false }]);
+    assert.match(await text('#fl-msg'), /on the board/); assert.ok(!await seen('#fl-go'));
+    await ev(`fake.plug([])`); await click('#fl-read'); assert.match(await text('#fl-msg'), /not come back yet/);
+    await ev(`fake.plug(${JSON.stringify([F.port({ name: 'COM3' }), F.port({ name: 'COM9', serial: 'S1' })])})`); await click('#fl-read'); assert.deepEqual((await calls('read_node')).at(-1), { port: 'COM9' }); assert.ok(await seen('#setup'));
+  },
+  async 'with a gateway running, a plugged-in board is updated from the Firmware update tab'() {
+    const heltec = F.port({ name: 'COM68', family: 'esp32' }), mesh = F.mesh({ via: 'USB COM7' });
+    await fresh({ snap: mesh, ports: [F.port()] }); await click('#tab-fw'); assert.match(await text('#fwusb'), /COM7.*gateway.*Stop gateway/i); assert.doesNotMatch(await text('#fwusb'), /Install firmware/);
+    await ev(`fake.plug(${JSON.stringify([F.port(), heltec])})`); await sleep(40); await emit(mesh); assert.match(await text('#fwusb'), /COM68.*ESP32 board.*Install firmware/);
+    await press('Install firmware…'); assert.match(await text('#fl-title'), /COM68/); await choose('#fl-board', 'heltec-v4-esp32s3'); await click('#fl-go');
+    assert.deepEqual(await calls('node_flash'), [{ port: 'COM68', board: 'heltec-v4-esp32s3', erase: false }]);
+    await fresh({ snap: F.nothing(), ports: [heltec] }); await click('#tab-fw'); assert.match(await text('#fwusb'), /COM68.*Install firmware/);
+    await fresh({ snap: F.nothing() }); await click('#tab-fw'); assert.match(await text('#fwusb'), /No board is plugged in/);
+  },
+  async 'a board that takes no update by radio says to use the cable'() {
+    await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, board: 'heltec-v4-esp32s3' }) }) }); await click('#tab-fw'); await pickNode(NEAR);
+    assert.match(await text('#rightbd'), /Heltec V4.*only by USB cable/); assert.ok(!await seen('#fwsend')); await pickNode(FAR); assert.ok(await seen('#fwsend'));
+  },
+  async 'a node whose board is not known yet can be called a Heltec'() {
+    await fresh(); await click('#tab-fw'); await pickNode(NEAR); assert.match(await ev(`document.querySelector('#fwboard').textContent`), /Heltec V4.*T-Deck/);
+    await choose('#fwboard', 'heltec-v4-esp32s3'); assert.match(await text('#rightbd'), /Heltec V4.*only by USB cable/); assert.ok(!await seen('#fwsend'));
+    await pickNode(OLD); assert.ok(await seen('#fwsend')); await pickNode(NEAR); assert.ok(!await seen('#fwsend'), 'remembered');
+    await click('#fwother'); assert.ok(await seen('#fwsend')); assert.equal(await ev(`document.querySelector('#fwboard').value`), ''); assert.deepEqual(await calls('fw_start'), []);
+  },
+  async 'a node read over USB can be updated, with its board already chosen'() {
+    await fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })], read: F.nodeRead({ node: F.info({ board: 'heltec-v4-esp32s3' }) }) }); await press('Read'); await click('#readflash');
+    assert.ok(!await seen('#readdlg')); assert.equal(await ev(`document.querySelector('#fl-board').value`), 'heltec-v4-esp32s3'); assert.ok(await enabled('#fl-go'));
+    await fresh({ snap: F.nothing(), ports: [F.port()], read: F.nodeRead() }); await press('Read'); await click('#readflash'); assert.equal(await ev(`document.querySelector('#fl-board').value`), ''); assert.ok(!await enabled('#fl-go'));
+    await fresh({ snap: F.nothing(), ble: [F.ble()], read: F.nodeRead({ node: F.info() }) }); await click('#scan'); await press('Read'); assert.ok(!await seen('#readflash'), 'over USB only');
+  },
+  async 'while firmware is written the window cannot be closed, and a failure says what to do'() {
+    await fresh({ snap: F.nothing(), ports: [F.port({ family: 'esp32' })], slow: { node_flash: 400 }, fail: { node_flash: 'The board does not take the firmware. Hold its BOOT button' } }); await press('Install firmware…');
+    assert.ok(await seen('#fl-erase')); assert.match(await text('#fl-board'), /T-Deck/); await choose('#fl-board', 'heltec-v4-esp32s3'); await click('#fl-erase'); await click('#fl-go');
+    await event('flash', F.flash({ pct: 42 })); assert.match(await text('#fl-msg'), /Writing the firmware, 42%.*Leave the board plugged in/); assert.ok(!await enabled('#fl-close')); assert.ok(!await seen('#fl-board'));
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); assert.ok(await seen('#flashdlg'), 'Escape closed it');
+    await until(`/BOOT button/.test(document.querySelector('#fl-msg').textContent)`); assert.ok(await enabled('#fl-close')); assert.ok(await enabled('#fl-go')); assert.ok(await seen('#fl-board')); assert.equal((await calls('node_flash'))[0].erase, true);
+  },
   async 'without a key nothing can be sent'() {
     const snap = F.mesh({ key_pub: null }); for (const v of Object.values(snap.nodes)) v.acl = '';
     await fresh({ snap }); await pickNode(NEAR); assert.match(await text('#settings'), /load the controller key/); await click('#tab-fw'); await pickNode(NEAR); assert.ok(!await enabled('#fwsend')); assert.match(await text('#fwprog'), /Load the controller key/);
@@ -215,6 +489,23 @@ const tests = {
     const p = await calls('place_node'); assert.equal(p.length, 1); assert.equal(p[0].id, NEAR); assert.ok(!await seen('#placing')); assert.ok(await seen('#ctx'));
     await press('Remove from the map'); assert.equal((await calls('place_node'))[1].lat, null);
   },
+  async 'a mobile node is not asked for its place'() {
+    const near = { [GW]: { lat: 37.8, lon: -122.4, ts: 1 } }, tray = id => ev(`!!document.querySelector('#tray [data-place="${id}"]')`);
+    await fresh({ placed: near }); await press('Map'); assert.ok(await tray(NEAR)); await click(`#tray [data-mobile="${NEAR}"]`); assert.ok(!await tray(NEAR)); assert.ok(await tray(FAR));
+    await ev(`selected = '${NEAR}'; setKey = null; render()`); assert.match(await text('#dinfo'), /On the map mobile, now near/); assert.deepEqual(await calls('place_node'), []);
+    assert.deepEqual(await calls('node_mobile'), [{ id: NEAR, mobile: true }]);
+    await click('#mapmobile'); assert.ok(await tray(NEAR)); assert.match(await text('#dinfo'), /estimated/);
+    // a carried board is mobile by itself, until it is placed
+    await emit(withNode(NEAR, { status: F.status({ id: NEAR, board: 'lilygo-tdeck-esp32s3' }) })); await ev(`delete mobileSet['${NEAR}']; render()`); assert.ok(!await tray(NEAR)); assert.match(await text('#dinfo'), /On the map mobile/);
+    await ev(`startPlacing('${NEAR}')`); await type('#placell', '37.81, -122.41'); await click('#placeset'); await sleep(60); assert.match(await text('#dinfo'), /placed by you/);
+    assert.deepEqual((await calls('node_mobile')).at(-1), { id: NEAR, mobile: false });
+    // marked mobile again, its old place counts neither for itself nor for estimating others
+    await click('#mapmobile'); assert.match(await text('#dinfo'), /On the map mobile/); assert.ok(!await ev(`Object.values(positions()).some(p => (p.from || []).some(f => f.id === '${NEAR}'))`)); assert.notEqual(await ev(`positions()['${NEAR}']?.kind`), 'placed');
+  },
+  async 'what was said about mobile nodes is there after a start'() {
+    await fresh({ mobile: { [NEAR]: true, [FAR]: false } }); await press('Map'); assert.ok(!await seen(`#tray [data-place="${NEAR}"]`)); assert.ok(await seen(`#tray [data-place="${FAR}"]`));
+    await fresh({ fail: { node_mobile: 'The disk is full' } }); await ev(`window.alert = (t) => { window.told = String(t); }`); await press('Map'); await click(`#tray [data-mobile="${NEAR}"]`); assert.equal(await ev('window.told'), 'The disk is full'); assert.ok(await seen(`#tray [data-place="${NEAR}"]`));
+  },
   async 'a location is picked on the map and only then sent'() {
     await fresh({ placed: { [GW]: { lat: 37.8, lon: -122.4, ts: 1 } } }); await pickNode(NEAR); await click('#locpick'); assert.ok(await seen('#placing'));
     const [x, y] = await ev(`(r => [r.x + r.width / 2, r.y + r.height * 0.7])(document.querySelector('#map').getBoundingClientRect())`); await mouse(x, y); await sleep(60);
@@ -222,7 +513,77 @@ const tests = {
     await click('[data-send=loc]'); assert.deepEqual((await calls('node_command'))[0], { id: NEAR, what: 'loc', value: c });
   },
 
+  // ---- ping ----
+  async 'a ping shows the route out and back, hop by hop'() {
+    await fresh({ snap: pingMesh() }); await pickNode(NEAR); assert.ok(await enabled('#pingnow')); await click('#pingnow');
+    assert.deepEqual(await calls('node_ping'), [{ id: NEAR }]);
+    await emit(pingMesh(F.ping({ sent_ts: Math.floor(Date.now() / 1000), state: 'waiting', ms: null }))); assert.match(await text('#pingbox'), /waiting for the answer/); assert.ok(!await enabled('#pingnow'), 'one at a time');
+    await emit(pingMesh(answeredPing())); const t = await text('#pingbox');
+    assert.match(t, /Answered in 1\.8 s/); assert.match(t, /Way out: 2 hops.*Desk.*Solar.*-97 dBm, SNR -4 dB.*one way.*Ridge.*-71 dBm, SNR 9 dB/); assert.match(t, /Way back: 2 hops.*Ridge.*ABCD1234.*-88 dBm.*Desk.*-60 dBm/, 'a node the gateway does not know shows by its id');
+    assert.ok(await enabled('#pingnow'));
+    // the gateway node itself has no ping
+    await pickNode(GW); assert.equal(await text('#pingbox'), '');
+  },
+  async 'a ping is not offered where the firmware cannot do it'() {
+    const s = pingMesh(); s.nodes[NEAR].status.fw = '0.24.4'; await fresh({ snap: s }); await pickNode(NEAR);
+    assert.ok(!await enabled('#pingnow')); assert.match(await text('#pingbox'), /This node runs 0\.24\.4\. It answers a ping from firmware 0\.25\.0 on/);
+    const g = pingMesh(); g.nodes[GW].status.fw = '0.24.2-3-gb7918a4'; await emit(g); assert.match(await text('#pingbox'), /The gateway node runs 0\.24\.2-3-gb7918a4/); assert.ok(!await enabled('#pingnow'));
+    const d = pingMesh(); d.nodes[NEAR].status.fw = '0.24.4-2-g1234567'; await emit(d); assert.ok(await enabled('#pingnow'), 'a build after 0.24.4 has it');
+    await emit(pingMesh(null, { fw: F.fw({ target: FAR }) })); assert.ok(!await enabled('#pingnow')); assert.match(await text('#pingbox'), /firmware image is being sent/);
+  },
+  async 'a ping that fails says why, and earlier pings can be looked up'() {
+    await fresh({ snap: pingMesh(), fail: { node_ping: 'Wait for the earlier pings to end' } }); await pickNode(NEAR); await click('#pingnow'); await until(`/earlier pings to end/.test(document.querySelector('#pingmsg').textContent)`);
+    await emit(pingMesh(F.ping({ sent_ts: Math.floor(Date.now() / 1000) - 31, state: 'no answer', ms: null }))); assert.match(await text('#pingbox'), /No answer/); assert.doesNotMatch(await text('#pingbox'), /printed no result/);
+    await emit(pingMesh(F.ping({ sent_ts: Math.floor(Date.now() / 1000) - 50, state: 'no answer', ms: null, silent: true }))); assert.match(await text('#pingbox'), /gateway node printed no result at all/);
+    await ev(`fake.pings = ${JSON.stringify([F.pingRow({ ts: 1000, ms: 2300, out: answeredPing().out, back: answeredPing().back }), F.pingRow({ ts: 900, ms: null })])}`);
+    await click('#pingold summary'); await until(`!!document.querySelector('#pingrows table')`); const t = await text('#pingrows');
+    assert.match(t, /2\.3 s.*Solar.*-97\/-4 \(one way\) → Ridge.*-71\/9/); assert.match(t, /no answer/);
+    await emit(pingMesh(F.ping({ sent_ts: Math.floor(Date.now() / 1000) - 50, state: 'no answer', ms: null, silent: true }))); assert.ok(await seen('#pingrows table'), 'the list stays open when the page is drawn again');
+  },
+
   // ---- firmware update ----
+  async 'several nodes: none is ticked, the farthest goes first, and each is sent and installed in turn'() {
+    await fresh({ snap: queueMesh(), fwver: '0.25.0' }); await click('#tab-fw'); await press('Update several nodes…');
+    assert.equal(await ev(`document.querySelectorAll('#fwqbd input:checked').length`), 0, 'nothing ticked by default'); assert.ok(!await enabled('#fwqyes'));
+    assert.deepEqual(await ev(`[...document.querySelectorAll('#fwqbd input')].map(e => e.dataset.id)`), [FAR, NEAR], 'farthest first');
+    assert.match(await text('#fwqbd'), /Attic.*not approved for commands/); assert.match(await text('#fwqbd'), /Barn.*board is not known/);
+    await click(`#fwqbd input[data-id="${NEAR}"]`); assert.equal(await text('#fwqwarn'), ''); await click(`#fwqbd input[data-id="${FAR}"]`); assert.match(await text('#fwqwarn'), /battery below 20%/);
+    await click('#fwqyes'); await until(`fake.calls.some(c => c[0] === 'fw_start')`);
+    assert.deepEqual(await calls('fw_start'), [{ id: FAR, board: 'rak-4631-nrf52840', file: null, label: 'RAK WisBlock 4631' }]);
+    assert.match(await text('#fwq'), /Updating several nodes.*Solar.*image being sent.*Ridge.*waiting/);
+    // the image goes over; nothing more is asked of the node meanwhile
+    await emit(queueMesh({ fw: F.fw({ target: FAR }) })); await sleep(40); assert.deepEqual(await calls('fw_install'), []);
+    await emit(queueMesh({ fw: F.fw({ target: FAR, phase: 'staged', have: 1834 }) })); await until(`fake.calls.some(c => c[0] === 'fw_install')`); assert.match(await text('#fwq'), /Solar.*installing, then on trial/);
+    // running the new firmware on trial is not yet the end of this node
+    const inst = (id, at, o, st) => queueMesh({ fw: F.fw({ target: id, phase: 'installing', have: 1834, install: F.install(at, o, st) }) });
+    await emit(inst(FAR, 4, { mood: 'good', title: 'The node runs 0.20.0', trial_until: Math.floor(Date.now() / 1000) + 400 })); await sleep(40); assert.equal((await calls('fw_start')).length, 1);
+    await emit(inst(FAR, 5, { mood: 'good', title: 'Update finished', over: true })); await until(`fake.calls.filter(c => c[0] === 'fw_start').length === 2`);
+    assert.equal((await calls('fw_start'))[1].id, NEAR); assert.match(await text('#fwq'), /Solar.*updated.*Ridge.*image being sent/);
+    await emit(queueMesh({ fw: F.fw({ target: NEAR, phase: 'staged', have: 1834 }) })); await until(`fake.calls.filter(c => c[0] === 'fw_install').length === 2`);
+    await emit(inst(NEAR, 5, { mood: 'good', title: 'Update finished', over: true })); await until(`/All nodes on the list are updated/.test(document.querySelector('#fwq').innerText)`);
+    await press('Close this list'); assert.ok(await seen('#fwqopen'));
+  },
+  async 'several nodes: the first failure stops the list'() {
+    const go = async () => { await fresh({ snap: queueMesh(), fwver: '0.25.0' }); await click('#tab-fw'); await press('Update several nodes…'); await click(`#fwqbd input[data-id="${NEAR}"]`); await click(`#fwqbd input[data-id="${FAR}"]`); await click('#fwqyes'); await until(`fake.calls.some(c => c[0] === 'fw_start')`); };
+    await go(); await emit(queueMesh({ fw: F.fw({ target: FAR, phase: 'failed', text: 'The node does not answer.' }) })); await until(`/stopped at a node that failed/.test(document.querySelector('#fwq').innerText)`);
+    assert.match(await text('#fwq'), /Solar.*failed: The node does not answer\..*Ridge.*waiting/); await emit(queueMesh()); await sleep(60); assert.equal((await calls('fw_start')).length, 1, 'the next node is not started');
+    // a node that went back to its old firmware
+    await go(); await emit(queueMesh({ fw: F.fw({ target: FAR, phase: 'staged', have: 1834 }) })); await until(`fake.calls.some(c => c[0] === 'fw_install')`);
+    await emit(queueMesh({ fw: F.fw({ target: FAR, phase: 'installing', have: 1834, install: F.install(3, { mood: 'warn', title: 'The node went back to its old firmware', over: true }, 'bad') }) }));
+    await until(`/stopped at a node that failed/.test(document.querySelector('#fwq').innerText)`); assert.match(await text('#fwq'), /Solar.*went back to its old firmware/); assert.equal((await calls('fw_start')).length, 1);
+    // the app refuses to start one
+    await fresh({ snap: queueMesh(), fwver: '0.25.0', fail: { fw_start: 'Load the controller key first' } }); await click('#tab-fw'); await press('Update several nodes…'); await click(`#fwqbd input[data-id="${NEAR}"]`); await click('#fwqyes');
+    await until(`/stopped at a node that failed/.test(document.querySelector('#fwq')?.innerText || '')`); assert.match(await text('#fwq'), /Ridge.*failed: Load the controller key first/);
+    // stopped by hand: the running transfer goes on, no further node starts
+    await go(); await press('Stop the list'); assert.match(await text('#fwq'), /The list was stopped/); assert.deepEqual(await calls('fw_stop'), []);
+    await emit(queueMesh({ fw: F.fw({ target: FAR, phase: 'staged', have: 1834 }) })); await sleep(60); assert.deepEqual(await calls('fw_install'), [], 'nothing is installed after the stop');
+  },
+  async 'several nodes: only nodes that can be updated by radio and are behind can be ticked'() {
+    const s = queueMesh(); s.nodes[NEAR].status.fw = '0.24.4'; s.nodes[FAR].status.board = 'heltec-v4-esp32s3';
+    await fresh({ snap: s, fwver: '0.24.4' }); await click('#tab-fw'); await until(`fwVer === '0.24.4'`); await press('Update several nodes…');
+    assert.equal(await ev(`document.querySelectorAll('#fwqbd input').length`), 0); assert.match(await text('#fwqbd'), /Ridge.*already runs 0\.24\.4/); assert.match(await text('#fwqbd'), /Solar.*by USB cable only/); assert.match(await text('#fwqver'), /0\.24\.4/);
+    await click('#fwqno'); await emit(sending()); assert.ok(!await enabled('#fwqopen'), 'not while a transfer runs');
+  },
   async 'firmware: the board has to be chosen, and is remembered for the node'() {
     await fresh(); await click('#tab-fw'); await pickNode(NEAR); assert.ok(!await enabled('#fwsend'), 'no board is assumed');
     await ev(`(e => { e.value = 'rak-4631-nrf52840'; e.dispatchEvent(new Event('change')); })(document.getElementById('fwboard'))`); await click('#fwsend');
@@ -235,7 +596,7 @@ const tests = {
     await click('#tab-fw'); await pickNode(NEAR); assert.ok(!await enabled('#fwboard')); assert.match(await text('#fwform'), /reports its board: RAK WisBlock 4631/); await click('#fwsend');
     assert.equal((await calls('fw_start'))[0].board, 'rak-4631-nrf52840');
     await emit(says(null)); assert.equal(await ev(`document.getElementById('fwboard').value`), 'rak-4631-nrf52840', 'remembered'); assert.ok(await enabled('#fwboard'));
-    await emit(says('heltec-v3-esp32s3')); assert.match(await text('#fwform'), /Heltec V3.*no image for it/); assert.ok(!await enabled('#fwsend'));
+    await emit(says('heltec-v3-esp32s3')); assert.match(await text('#rightbd'), /Heltec V3.*only by USB cable/); assert.ok(!await seen('#fwsend'));
     await emit(says('#99')); assert.match(await text('#fwform'), /#99.*no image for it/); assert.ok(!await enabled('#fwsend'));
   },
   async 'a node shows the noise it hears'() {

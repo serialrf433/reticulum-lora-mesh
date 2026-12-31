@@ -106,8 +106,8 @@ public:
   // Tuning.
   uint32_t tries_per_loop = 400;            // proof of work per loop(): a few milliseconds
   uint32_t retry_ms = 15000;                // how long a delivery proof may take
-  uint32_t announce_every_ms = 20UL * 60 * 1000;   // once there is a name; 0 = only when asked. Under the 30
-                                            // minutes a node remembers who is where (RNS_BINDING_TTL_MS)
+  uint32_t announce_every_ms = 20UL * 60 * 1000;   // once there is a name; 0 = only when asked. A node
+                                            // remembers who is where for a day (RNS_BINDING_TTL_MS)
 
 private:
   enum Stage : uint8_t { FREE, NEW, PATH, READY, STAMPING, SENT, DELIVERED, FAILED };

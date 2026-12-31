@@ -3,7 +3,24 @@
 [![build](https://github.com/thatSFguy/reticulum-lora-mesh/actions/workflows/build.yml/badge.svg)](https://github.com/thatSFguy/reticulum-lora-mesh/actions/workflows/build.yml)
 [![release](https://img.shields.io/github/v/release/thatSFguy/reticulum-lora-mesh)](https://github.com/thatSFguy/reticulum-lora-mesh/releases/latest)
 [![status: alpha](https://img.shields.io/badge/status-alpha-blue)](#project-status)
-MIT licensed.
+[![license: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
+
+**A standalone LoRa mesh network for [Reticulum](https://reticulum.network), made for apps
+that connect to an RNode.**
+
+> [!IMPORTANT]
+> **RLM is not compatible with RNode radios over the air.** Every radio in the network runs
+> this firmware. An RLM node and a stock RNode (Reticulum's own LoRa interface) cannot talk
+> to each other by radio, even on the same frequency.
+>
+> What is the same is the **host side**: plugged into a computer or paired with a phone, an
+> RLM node looks like an ordinary RNode.
+
+Plug a node into a computer or pair it with a phone, and Reticulum, Sideband or the
+[Reticulum web client](https://thatsfguy.github.io/reticulum-webclient/) use it as an
+ordinary RNode, with no change on the host. Behind that node, the mesh routes each packet
+hop by hop to the node that serves its destination, with acknowledgements and retries on
+every hop. The mesh carries the packets as opaque bytes and never sees inside them.
 
 - **[Flash and set up a node](https://thatsfguy.github.io/reticulum-lora-mesh/)**: the RLM web page, nothing to install
 - **[Send messages](https://thatsfguy.github.io/reticulum-webclient/)**: the Reticulum web client, in the browser
@@ -11,23 +28,9 @@ MIT licensed.
 
 Both pages reach a node over Bluetooth or USB. Use Chrome or Edge on a computer; Chrome on Android works over Bluetooth.
 
-> **Alpha, and ready to try.** It runs on real hardware, and the numbers below
-> were measured on it. Alpha means the radio format can still change between versions, so
-> update all your nodes together.
->
-> **If you flash a board, please [say how it went](https://github.com/thatSFguy/reticulum-lora-mesh/issues/new/choose).**
-> Working, partly working or not at all: each report helps the next person with that board.
-
-**The goal of this project is Reticulum over LoRa.** That is what it is built, tested and
-supported for.
-
-It is a **standalone LoRa mesh network for [Reticulum](https://reticulum.network)**, made for
-apps that connect to an RNode. **It is not compatible with RNode radios over the air:** every
-radio in the network runs this firmware. Plug a node into a computer or pair it with a phone, and Reticulum, Sideband
-or the [Reticulum web client](https://thatsfguy.github.io/reticulum-webclient/) use it as an ordinary RNode, with no change on the host.
-Behind that node, the mesh routes each packet hop by hop to the node that serves its
-destination, with acknowledgements and retries on every hop. The mesh carries the
-packets as opaque bytes and never sees inside them.
+**Status: alpha.** It runs on real hardware; the radio format can still change between
+versions ([more](#project-status)). Flashed a board? Please
+[say how it went](https://github.com/thatSFguy/reticulum-lora-mesh/issues/new/choose).
 
 What it adds to an RNode: the radios form a mesh by themselves. Repeaters need no
 computer, every hop acknowledges and retries, and nodes are managed and updated over
@@ -55,19 +58,26 @@ and Web Bluetooth need a Chromium browser).
 | LilyGo T-LoRa V2.1-1.6 | tested on the bench |
 | Seeed Wio Tracker L1 / L1 Pro (not the L1 Pro 1W, a different board) | run by its contributor |
 | Seeed SenseCAP T1000-E | little hardware time: **reports welcome** |
-| Heltec V4 | little hardware time, Bluetooth not tried: **reports welcome** |
+| Heltec V4 (V4.2 and V4.3) | V4.3 tested on the bench, Bluetooth included; V4.2: **reports welcome** |
 | Heltec V3 | new, pins checked against MeshCore's: **first report wanted** |
 | WHY2025 badge (ESP32-C6, after the radio mod) | starts and sets up its radio (first report); not yet heard by a second node |
 | LilyGo T-Deck / T-Deck Plus, with a [messenger](deck/README.md) on its screen | experimental: messages both ways and pictures received on a T-Deck. Battery life and the Plus not tested yet: **reports welcome** |
 | Seeed SenseCAP Solar Node P1 / P1-Pro | new, pins checked against MeshCore's: **first report wanted** |
 | Heltec T114 | new, pins checked against MeshCore's: **first report wanted** |
 | RAK WisBlock 3401 + 13302 1 W radio | new, setup copied from MeshCore's: **first report wanted** |
+| BQ Station G2 (B&Q Consulting) | new, never run on a board; setup copied from MeshCore's: **first report wanted** |
 
 Flashed one of these? **[Tell me how it went](https://github.com/thatSFguy/reticulum-lora-mesh/issues/new?template=board_report.yml)**,
 also when it simply worked. I do not own every board, so your report is what moves it up this list.
 
-The RAK3401's amplifier turns the radio's 22 dBm into about 1 W, more than many regions allow with
-a gain antenna. Its power setting is what goes into the amplifier, so lower it if you need to.
+Three boards have an amplifier behind the radio, and their power setting is what goes **into** it:
+
+- **RAK3401:** 22 dBm comes out as about 1 W.
+- **Heltec V4:** 22 dBm comes out as about 28 dBm (0.6 W), and 10 dBm as about 22 dBm.
+- **Station G2:** the amplifier adds about 20 dB. It starts at 7 dBm, about 0.5 W out, and the
+  firmware accepts no more than 19 dBm, the limit of the amplifier.
+
+That is more than many regions allow, above all with a gain antenna, so lower it if you need to.
 
 **2. Flash.** Open **<https://thatsfguy.github.io/reticulum-lora-mesh/>**.
 Pick your board and follow the two steps: ① connect the serial port (the page
@@ -85,7 +95,7 @@ Decide what the node is:
 | Reticulum (RNode mode) | **on** | off |
 | Bluetooth | on for a phone, with its pairing PIN | off |
 | Sleep | off | **on** |
-| Low-battery cut-off | not needed | set, after calibrating the battery |
+| Low-battery cut-off | not needed | set; on a generic Pro Micro calibrate the battery first |
 | Controller key | optional | **set it**, or you cannot change the node later without a cable |
 
 Each node makes its own keypair on first boot, so there is nothing to pre-share. The
@@ -93,7 +103,7 @@ radio defaults are built in (**906.625 MHz, 62.5 kHz, SF7**, US 915 band), so fr
 flashed boards land on the same channel. Retune on the same page if your region needs it.
 
 **4. Power up.** Nodes find each other by beacon, measure link quality in each
-direction, and route automatically. Check from the page's console: `status` lists
+direction, and route automatically. Check from the page's console: `info` lists
 neighbours with live RSSI and SNR.
 
 **5. Use it.**
@@ -103,7 +113,8 @@ neighbours with live RSSI and SNR.
   step 3), and you have end-to-end encrypted LXMF messages, images and files across
   the mesh. This is the quickest end-to-end test.
 - **Sideband or another Reticulum app on a phone.** Pair with the companion, then pick
-  it as a Bluetooth RNode.
+  it as a Bluetooth RNode. Step by step:
+  [`docs/mobile-app-testing.md`](docs/mobile-app-testing.md).
 - **A computer.** Plug a companion in and add a stock `RNodeInterface` on its serial
   port to your Reticulum config. No extra software to install. See
   [`docs/reticulum.md`](docs/reticulum.md).
@@ -122,13 +133,19 @@ Per-board notes, USB under WSL and troubleshooting:
 
 ### Routing
 
-![Four nodes. Every link has a quality figure for each direction. Traffic from A to D goes through B; the return goes through C because B receives D poorly](docs/img/routing.svg)
+![Animation: a packet travels from a phone through a companion node, five repeaters and a second companion node to another phone. Popups explain each decision: the cheapest route is picked and a spare kept; a repeater whose neighbour stops acknowledging switches to its spare; at a hop that works one way only the frame is sent blind, and a repeater with a confirmed route carries it on. The delivery receipt then travels back by a different path, over a link that only works in that direction](docs/img/routing.svg)
 
 Every node measures how well it hears each neighbour and learns from the neighbour's
 beacons how well it is heard. Those two figures are kept apart. Routes are distance
 vector (Babel style), computed for each direction on its own, so the way out and the
-way back may use different relays. Beacons are signed, and a node id is the hash of the
-node's public key, so a node cannot claim another's address.
+way back may use different relays. A hop costs 1 divided by how well the next node hears
+us, and a hop that is not confirmed costs 50; the route with the lowest total is used and
+the next best is kept as a spare. When a neighbour leaves a frame unacknowledged through
+every retry, the node stops trusting that link and sends by the spare at once. A node
+that loses its last route to a destination says so in its next beacons, and for a few
+beacons takes no second-hand route to it, so a node that is switched off is forgotten
+and not passed round between the others. Beacons are signed, and a node id is the hash of the node's public key, so a node cannot claim
+another's address.
 
 ### Frames
 
@@ -150,6 +167,16 @@ the whole packet when it is complete. Before a node starts a new exchange it lis
 then waits a short random time, so two nodes that both have something to send rarely
 start together.
 
+**Hops that work one way only.** A hop can only be acknowledged if both ends hear each
+other. Where a node is heard by a neighbour it cannot hear, or a neighbour stops answering
+and no other route is known, the frame goes out *blind*: to everyone in reach, with no
+acknowledgement asked. A node that hears it and has a confirmed route to the destination
+carries it on from there as usual; one without a route repeats it once more. So the way
+out and the way back may use different chains of hops, and delivery is confirmed end to
+end by Reticulum. Where every hop works both ways, no blind frame is sent. Tested in
+simulation and between nodes on a bench, not yet over distance; all nodes around a
+one-way hop need version 0.24.0 or later.
+
 ### Measured
 
 At the default radio settings (62.5 kHz, SF7), on the bench, nodes a few metres apart:
@@ -166,7 +193,7 @@ These settings favour range over speed. A wider bandwidth is faster and reaches 
 
 ### How large a mesh
 
-The largest mesh tried so far is five nodes on a bench. The limits below come from the
+The largest mesh tried so far is eight nodes, some on a bench and some outdoors. The limits below come from the
 firmware's table sizes and from airtime arithmetic, not from a large deployment.
 
 | Limit | Value | Set by |
@@ -185,7 +212,7 @@ Airtime is the limit that arrives first. Every node sends a signed beacon about 
 40 s at the default settings, and a full beacon is about 0.8 s on air, so each node
 within earshot can take up to 2 % of the channel before any traffic. Twenty nodes that
 all hear each other would spend up to 40 % of the airtime on beacons. A beacon also
-carries only about three routes, so a large routing table takes many beacon periods to
+carries only about two routes, so a large routing table takes many beacon periods to
 spread, and the mesh reacts to changes more slowly as it grows. A mesh spread out over
 distance, where each node hears only a few others, gets much closer to the table limits
 than one where every node hears every other.
@@ -220,7 +247,7 @@ boards. One Pro Micro has run as an unattended mast-top repeater since v0.18.0.
 
 | Capability | Where |
 |---|---|
-| Non-blocking SX1262 / LR1110 transport | `radio_hal.*` |
+| Non-blocking SX1262 / LR1110 / SX1276 transport | `radio_hal.*` |
 | Neighbour discovery, link quality per direction | `lib/mesh` |
 | Distance-vector routing, announces carried on signed beacons | `router.*`, `announce_codec.*` |
 | Multi-hop forwarding with per-hop ACK and retry | `forwarder.*`, `link_arq.*` |
@@ -232,7 +259,7 @@ boards. One Pro Micro has run as an unattended mast-top repeater since v0.18.0.
 | Web dashboard: map, telemetry, node settings, configure, flash | `controller/` (`rlmctl`) |
 
 The routing, codec, relay, ARQ and fragmentation logic is **portable C++ in `lib/mesh`**
-with no Arduino dependency. It is unit-tested on the host (**179 cases,
+with no Arduino dependency. It is unit-tested on the host (**309 cases,
 `pio test -e native`**), fuzzed in CI (`fuzz/`), and compiled unchanged for the boards.
 Flash and RAM use are held to a budget per board ([`docs/size-budget.md`](docs/size-budget.md)).
 The controller is **Go** (`controller/`, standard library only) with its own tests.
@@ -243,11 +270,11 @@ sleeping repeater, a per-host airtime budget, firmware update over more than one
 ## Layout
 
 ```
-platformio.ini            envs: rak-4631-nrf52840 · seeed-xiaowio-nrf52840 · generic-promicro-nrf52840 · seeed-t1000e-nrf52840 · seeed-wiotrackerl1-nrf52840 · seeed-solar-nrf52840 · heltec-t114-nrf52840 · rak-3401-nrf52840 · heltec-v3-esp32s3 · heltec-v4-esp32s3 · seeed-xiaowio-esp32s3 · lilygo-tlorav21-esp32 · why-2025badge-esp32c6 · native
+platformio.ini            envs: rak-4631-nrf52840 · seeed-xiaowio-nrf52840 · generic-promicro-nrf52840 · seeed-t1000e-nrf52840 · seeed-wiotrackerl1-nrf52840 · seeed-solar-nrf52840 · heltec-t114-nrf52840 · rak-3401-nrf52840 · heltec-v3-esp32s3 · heltec-v4-esp32s3 · seeed-xiaowio-esp32s3 · lilygo-tlorav21-esp32 · lilygo-tdeck-esp32s3 · why-2025badge-esp32c6 · bq-stationg2-esp32s3 · native
 boards/ · variants/       board definitions and vendored pin maps
 include/board_config.h    per-board radio wiring and the default radio settings
 include/packet.h          on-air frame format (link + network headers)
-radio_hal.*               non-blocking SX1262 / LR1110 transport
+radio_hal.*               non-blocking SX1262 / LR1110 / SX1276 transport
 lib/mesh/                 PORTABLE core (no Arduino; builds for the boards and the host):
     link_metric · neighbor_table · routing_table · router      link quality, per-direction routing
     announce_codec · forwarder · link_arq · sar · sar_out      wire codec, relay, ARQ, fragments
@@ -268,7 +295,7 @@ docs/                     hardware-bringup · reticulum · remote-config · idle
 PlatformIO (`nordicnrf52` + Adafruit nRF52 core + RadioLib 7.x; host `g++` for tests):
 
 ```bash
-pio test -e native               # 202 host unit tests for lib/mesh (no hardware)
+pio test -e native               # 309 host unit tests for lib/mesh (no hardware)
 node test_web/run.mjs            # the web page in a real browser, against a simulated mesh (Node 22+, Chrome)
 pio run  -e rak-4631-nrf52840             # RAK4631
 pio run  -e seeed-xiaowio-nrf52840        # Seeed XIAO nRF52840 + Wio-SX1262
@@ -284,6 +311,7 @@ pio run  -e heltec-v4-esp32s3             # Heltec WiFi LoRa 32 V4 (ESP32-S3 + S
 pio run  -e lilygo-tlorav21-esp32         # LilyGo T-LoRa V2.1-1.6 (ESP32 + SX1276, screen)
 pio run  -e lilygo-tdeck-esp32s3          # LilyGo T-Deck / T-Deck Plus, with its messenger (ESP32-S3 + SX1262)
 pio run  -e why-2025badge-esp32c6         # WHY2025 badge (ESP32-C6 + SX1262, after the radio mod)
+pio run  -e bq-stationg2-esp32s3          # BQ Station G2 (ESP32-S3 + SX1262 with its own amplifiers, screen)
 ```
 
 Most boards carry an SX1262, so one firmware covers them. The **T1000-E** carries a
@@ -291,10 +319,16 @@ Semtech **LR1110** (the radio HAL selects RadioLib's LR1110 class with
 `AGN_RADIO_LR1110`). Per-board pins, TCXO voltage, RF switch and power enable live in
 `include/board_config.h`.
 
-The **ESP32-S3 targets** (Heltec V3, Heltec V4, XIAO ESP32-S3) have Bluetooth through NimBLE
-(`include/ble_compat.h`, the same PIN pairing as the nRF52 boards), and keep their settings on the ESP32 LittleFS. The Heltec's SX1262 sits
-behind a front-end module whose control lines differ between board revisions: **check it
-on first flash** (see the note in `include/board_config.h`).
+The **ESP32-S3 targets** (Heltec V3, Heltec V4, XIAO ESP32-S3, Station G2) have Bluetooth through NimBLE
+(`include/ble_compat.h`, the same PIN pairing as the nRF52 boards), and keep their settings on the ESP32 LittleFS. The Heltec V4's SX1262 sits
+behind an amplifier that differs between the V4.2 (GC1109) and the V4.3 (KCT8103L). The firmware finds
+out which one it is at start-up; `info` on the console shows it as `amp=`.
+
+**Boosted receive gain.** The SX1262 and LR1110 have a boosted receive mode: a little more sensitive,
+for about 1 mA. It is on, except on the Station G2, whose own low-noise amplifier makes it harmful.
+`rxboost off` on the console turns it off on one node (`on`, or `default` for the board's own), saved
+on the node. Worth a try on a board with an amplifier of its own (Heltec V4, an E22-900M30S module)
+where strong signals or noise are near: `agc` shows the noise the receiver hears before and after.
 
 The **LilyGo T-LoRa V2.1-1.6** is the weakest board here and an exception to the baseline in
 [CONTRIBUTING.md](CONTRIBUTING.md). Its SX1276 sends at 2 to 17 or 20 dBm (default 17). Its
@@ -312,9 +346,9 @@ Flash it over the bottom USB-C port, with an antenna on. The C6 needs Arduino co
 board alone builds on pioarduino's platform. Its radio module has a crystal, not a TCXO, and
 is corrected the same way as the T-LoRa's. No battery reading: the badge has no way to measure it.
 
-The browser flasher writes all four ESP32 files. By hand, `<board>.bin` alone does not start:
-bootloader at `0x0` (`0x1000` on the T-LoRa V2.1), partitions at `0x8000`, bootapp0 at `0xE000`
-and `<board>.bin` at `0x10000`.
+The browser flasher and the desktop app write the ESP32 firmware themselves. By hand, each release
+has one file per ESP32 board: `esptool write-flash 0x0 <board>-full-<version>.bin`. Name, key and
+settings stay; phones have to be paired again over Bluetooth.
 
 The **Heltec V4** is sold with the V3's OLED, with a colour screen or with none. It looks for the
 OLED at start-up and shows the page if one answers. The colour screen is not used yet.
@@ -325,6 +359,7 @@ follows MeshCore's driver, but it has not been seen on a real T114: if the scree
 the picture is upside down or shifted, please say so in your board report.
 
 **Flashing and bring-up: [`docs/hardware-bringup.md`](docs/hardware-bringup.md).**
+A Pro Micro that no longer shows up over USB: [`docs/promicro-swd-recovery.md`](docs/promicro-swd-recovery.md).
 
 ## Compared with a stock RNode
 
@@ -345,7 +380,7 @@ behind it.
 | Remote management | by cable, with `rnodeconf` | **signed commands over LoRa**: settings, power, retune, restart |
 | Firmware update | by cable | by cable, or **over LoRa** (nRF52 boards) |
 | On the air with stock RNodes | yes | **no**: every radio in the network runs this firmware |
-| Boards | many, including displays and ESP32 Bluetooth | fourteen, listed above; a status screen on the T-LoRa, the Wio Tracker L1, the Heltec V3 and V4 and the T114 |
+| Boards | many, including displays and ESP32 Bluetooth | fourteen, listed above; a status screen on the T-LoRa, the Wio Tracker L1, the Heltec V3 and V4 and the T114, and a messenger on the T-Deck |
 
 What you give up: the host cannot change the frequency or bandwidth, the network cannot
 mix with stock RNodes, and fewer boards are supported. The two have not been measured
@@ -383,7 +418,9 @@ A repeater has no host and is meant to be left alone on a mast.
   been measured yet. See [`docs/idle-power.md`](docs/idle-power.md).
 - **Low-battery cut-off** (`lowbatt <cut mV> [<resume mV>]`). Below the cut level the
   node turns its radio and Bluetooth off and only checks the battery once a minute. At
-  the resume level it restarts. It needs `batt cal` first, and stays inactive without it.
+  the resume level it restarts. A generic Pro Micro needs its battery reading calibrated first (in the desktop
+  app, the web app or with `batt cal`), and the cut-off stays inactive without it; the other
+  boards know their battery circuit.
 - **Watchdog.** A hardware watchdog restarts a node whose main loop hangs for 60 s.
 - **Remote settings.** With a controller key on the node, signed `SET` commands change
   its name, beacon period, sleep, cut-off and controller key over LoRa, and
@@ -391,9 +428,8 @@ A repeater has no host and is meant to be left alone on a mast.
 - **Flash wear.** Settings are written only when they change. The one routine write is
   the replay counter, once for each signed command the node accepts.
 
-**Firmware update over LoRa** exists for the nRF52 boards (Pro Micro, RAK4631, XIAO nRF52,
-T1000-E), which are built with the update loader. Only the Pro Micro has been tried on
-hardware. A node flashed before the loader layout needs one cable flash first. The
+**Firmware update over LoRa** exists for all eight nRF52 boards, which are built with the
+update loader. Only the Pro Micro has been tried on hardware. A node flashed before the loader layout needs one cable flash first. The
 ESP32 boards cannot receive an update, but relay one and can send one. A node on USB sends the image
 through the mesh: from the web page (*Remote nodes*), or unattended with `rlmctl fwsend`
 or the `rlmctl` dashboard:
@@ -411,8 +447,18 @@ or the `rlmctl` dashboard:
 Measured on the bench, one hop at the default radio settings: a 329 kB image in 36
 minutes (154 bytes a second), no chunk sent twice, then swap, trial and confirmation.
 A transfer fills the channel while it runs. Not tried yet: more than one hop, a sleeping
-target. All
-nodes must still run the same version.
+target. Versions from 0.19.0 on work together over LoRa, so nodes can be updated one at a
+time.
+
+## Desktop app
+
+[`app/`](app/README.md) is an app for Windows and Linux to set up and look after a mesh. It
+installs the firmware on a new board over USB and sets its name and role, then watches the whole
+mesh through one node: a list and a map, battery and noise over time, and alerts when a node goes
+silent, runs low or gets noisy. With a controller key it changes settings and updates firmware by
+radio. [Download it here](https://github.com/thatSFguy/reticulum-lora-mesh/releases).
+
+A node that hears badly: [what to check](docs/hardware-bringup.md#a-node-hears-badly).
 
 ## Control plane — the `rlmctl` controller
 
@@ -435,7 +481,9 @@ go run ./cmd/rlmctl -file testdata/session.log -http :8080  # replay a log, no h
   provisional: the node goes back to its old power after 60 s unless it receives a
   CONFIRM, so a setting that cuts the node off undoes itself. A power set this way is not saved:
   the node returns to its own configured power after a restart, or after 6 h without
-  hearing from the controller. For a permanent change use `rf` on the node's console.
+  hearing from the controller. For a permanent change use `rf` on the node's console, or
+  save the power the node runs at with a signed command (SET key 12; the desktop app's
+  "Save on the node").
 - **Dashboard** (`-http :8080`): nodes with power, battery and firmware; a map with link
   quality per direction; node settings; a retune tab; and the same configure and flash
   pages as the web hub. `localhost` is a secure context, so Web Serial and Web Bluetooth
@@ -537,3 +585,10 @@ queue.
   both directions at once is slow; FCC dwell time on the fixed 906.625 MHz channel is
   not handled.
 - **Not planned**: a signed route override.
+
+## License
+
+[AGPL-3.0-only](LICENSE), Copyright (c) 2026 thatSFguy. You may use, change and share RLM, also
+commercially. If you distribute it, changed or not, or let others use a changed version over a network,
+you have to offer them its source code under the same license. Parts made by others keep their own license, see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

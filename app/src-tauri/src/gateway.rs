@@ -10,9 +10,13 @@
 //!   time, at least `GAP` apart, each node at most every `EVERY`. Nodes answer at most once per
 //!   30 s whoever asks (firmware rule).
 //!
+//! - `ping <id>`, only when the operator asks for one: a few bytes routed to the node and back,
+//!   each hop adding itself. One at a time for a node, none while firmware is being sent.
+//!
 //! Signed commands go out only when the operator sends one (`send_command`), with one exception:
 //! transmit power set from here is runtime-only on the node, which returns to its saved power when
-//! it has heard no command for 6 h. While the app runs it repeats such a power every `POWER_KEEP`.
+//! it has heard no command for 6 h. While the app runs it repeats such a power every `POWER_KEEP`,
+//! and at once when a status shows the node no longer runs at it (it restarted).
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -21,7 +25,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::console::{self, Ack, BattReport, Event, Local, NodeInfo, RemoteStatus, Stream};
+use crate::console::{self, Ack, BattReport, Event, Local, NodeInfo, PingHop, RemoteStatus, Stream};
 use crate::db;
 use crate::fwup;
 use crate::serial::Conn;
@@ -38,8 +42,19 @@ pub const ACK_WITHIN: u64 = 60;
 pub const PROVISIONAL_S: u64 = 60;
 /// Repeat a power set from here this often, inside the node's 6 h fallback
 pub const POWER_KEEP: u64 = 5 * 3600;
+/// How often in a row a kept power is sent again to a node that reports another one, before
+/// the app stops keeping it
+pub const KEEP_TRIES: u8 = 3;
+/// A status this soon after a power went out may be older than it: not taken as "lost"
+const KEEP_SETTLE: u64 = 120;
+/// The gateway node gives up on a ping after 30 s and says so; past this it has said nothing
+pub const PING_WITHIN: u64 = 45;
+/// Pings the gateway node waits for at a time (PING_PENDING in the firmware)
+const PINGS_AT_ONCE: usize = 4;
 /// The name of the install command, in `Pending` and `Outcome`
 pub const INSTALL: &str = "Install firmware";
+/// The name of the command that saves a node's running power on the node
+pub const SAVE_POWER: &str = "Save transmit power";
 const INFO_EVERY: Duration = Duration::from_secs(60);
 const DUMP_EVERY: Duration = Duration::from_secs(600);
 /// Boards with a USB serial chip resume RNode mode 30 s after the host last sent anything
@@ -81,6 +96,21 @@ pub struct Outcome {
     pub dbm: Option<i32>,
 }
 
+/// A ping sent to a node from the gateway, and what came of it
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct PingView {
+    pub sent_ts: u64,
+    /// "waiting", "answered", "no answer"
+    pub state: String,
+    /// Round trip, ms
+    pub ms: Option<u32>,
+    /// The nodes that received it on the way out, the target last; then on the way back, the gateway last
+    pub out: Vec<PingHop>,
+    pub back: Vec<PingHop>,
+    /// The gateway node itself printed nothing: it may not know the command
+    pub silent: bool,
+}
+
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct NodeView {
     pub id: String,
@@ -113,15 +143,62 @@ pub struct NodeView {
     /// Power set from here (kept alive while the app runs) and when it was last sent
     pub power_kept: Option<i32>,
     pub power_sent_ts: Option<u64>,
+    /// The newest ping sent to it from here
+    pub ping: Option<PingView>,
+    /// Times in a row the kept power was sent again because the node reported another one
+    #[serde(skip)]
+    pub(crate) keep_tries: u8,
+    /// A kept power the node took on trial (it was a lowering): confirm it, the node's answer
+    /// at that power is the proof the trial asks for
+    #[serde(skip)]
+    pub(crate) confirm_due: Option<i32>,
+}
+
+/// A node that restarted is back at its saved power, and so is one that heard no command for
+/// 6 h. When a status shows that, the kept power is due again now, not at the next `POWER_KEEP`.
+fn kept_power_lost(v: &mut NodeView, reported: Option<i32>) {
+    let (Some(kept), Some(runs)) = (v.power_kept, reported) else { return };
+    if runs == kept {
+        v.keep_tries = 0;
+        return;
+    }
+    if v.pending.is_some() || v.confirm_due.is_some() || v.power_sent_ts.is_some_and(|t| now() < t + KEEP_SETTLE) {
+        return;
+    }
+    if v.keep_tries >= KEEP_TRIES {
+        // it does not take it (or limits it to another value): stop, and say so
+        v.power_kept = None;
+        v.power_sent_ts = None;
+        v.keep_tries = 0;
+        v.last = Some(Outcome {
+            what: "Transmit power".into(),
+            value: format!("{kept} dBm (kept)"),
+            result: "refused".into(),
+            note: Some(format!("the node runs at {runs} dBm after {KEEP_TRIES} tries to set it again; it is no longer kept from here")),
+            ts: now(),
+            confirm_until: None,
+            dbm: None,
+        });
+        return;
+    }
+    v.keep_tries += 1;
+    v.power_sent_ts = Some(0); // due at the next check
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct Snapshot {
     pub running: bool,
+    /// Why the wanted gateway is not connected, while the app keeps trying; None otherwise
+    pub retrying: Option<String>,
     pub via: Option<String>,
     pub gateway: Option<String>,
     pub error: Option<String>,
     pub nodes: BTreeMap<String, NodeView>,
+    /// Nodes the operator took off the list, and when: not shown and not asked
+    pub removed: BTreeMap<String, u64>,
+    /// Nodes the operator removed, and when: off the list until they are heard again
+    #[serde(skip)]
+    pub(crate) forgotten: BTreeMap<String, u64>,
     /// The node a status question is out to
     pub asking: Option<String>,
     pub now: u64,
@@ -131,6 +208,25 @@ pub struct Snapshot {
     pub fw: Option<fwup::View>,
 }
 
+/// How long nothing brings a removed node back. The gateway's routes to a node that was just
+/// switched off last a minute and a half, and its last battery report is older than the removal.
+pub const FORGET_QUIET_S: u64 = 900;
+
+/// Whether a node the gateway tells of stays off the list. A hidden one always does. A removed
+/// one comes back when it is heard again: `heard` is when (None: only what the gateway remembers).
+fn away(st: &mut Snapshot, db: &Arc<Mutex<rusqlite::Connection>>, id: &str, heard: Option<u64>) -> bool {
+    if st.removed.contains_key(id) {
+        return true;
+    }
+    let Some(&at) = st.forgotten.get(id) else { return false };
+    if heard.is_some_and(|h| h >= at + FORGET_QUIET_S) {
+        st.forgotten.remove(id);
+        let _ = db::set_forgotten(&db.lock().unwrap(), id, false, 0);
+        return false;
+    }
+    true
+}
+
 enum Out {
     Ask(String),
     Line(String),
@@ -138,8 +234,9 @@ enum Out {
 
 /// Labels a node "allowed" / "pending" / "unverified" (or "" with no key); set by the app
 pub type Acl = Arc<dyn Fn(&NodeView) -> String + Send + Sync>;
-/// Signs a POWER command to keep a node's power: (console line, pending), or None without a key
-pub type Keeper = Arc<dyn Fn(&str, i32) -> Option<(String, Pending)> + Send + Sync>;
+/// Signs a POWER command to keep a node's power, or (true) the CONFIRM of one the node took on
+/// trial: (console line, pending), or None without a key
+pub type Keeper = Arc<dyn Fn(&str, i32, bool) -> Option<(String, Pending)> + Send + Sync>;
 
 pub struct Gateway {
     stop: Arc<AtomicBool>,
@@ -187,8 +284,73 @@ impl Gateway {
         }
         Ok(())
     }
+    /// Take a node off the list: it is no longer shown, asked or kept at its power.
+    /// `forget`: until it is heard again; otherwise until the operator shows it again.
+    pub fn remove_node(&self, id: &str, forget: bool) -> Result<(), String> {
+        // before `state`: the loop takes the two locks in this order
+        if self.fw.lock().unwrap().as_ref().is_some_and(|t| t.busy() && t.view.target == id) {
+            return Err("A firmware update to this node is running".into());
+        }
+        let mut st = self.state.lock().unwrap();
+        if st.gateway.as_deref() == Some(id) {
+            return Err("This node is the gateway: stop the gateway first".into());
+        }
+        if st.nodes.get(id).is_some_and(|v| v.pending.is_some()) {
+            return Err("Wait for the node to answer the last command".into());
+        }
+        st.nodes.remove(id);
+        if forget {
+            st.forgotten.insert(id.to_string(), now());
+        } else {
+            st.removed.insert(id.to_string(), now());
+        }
+        Ok(())
+    }
+    /// The nodes as this gateway knew them, for the one that takes over: powers set from here stay kept
+    pub fn hand_over(&self) -> BTreeMap<String, NodeView> {
+        let mut n = self.state.lock().unwrap().nodes.clone();
+        for v in n.values_mut() {
+            v.is_gateway = false;
+            v.pending = None;
+        }
+        n
+    }
+    /// Show a removed node again, as the history last knew it
+    pub fn restore_node(&self, id: &str, known: Option<NodeView>) {
+        let mut st = self.state.lock().unwrap();
+        st.forgotten.remove(id);
+        if st.removed.remove(id).is_some() {
+            st.nodes.insert(id.to_string(), known.unwrap_or_else(|| NodeView { id: id.to_string(), ..Default::default() }));
+        }
+    }
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+    /// Send one ping to a node. The answer (or none) lands in its `ping`.
+    pub fn ping(&self, id: &str) -> Result<(), String> {
+        // before `state`: the loop takes the two locks in this order
+        if self.fw.lock().unwrap().as_ref().is_some_and(|t| t.active()) {
+            return Err("A firmware image is being sent: the channel is busy until it is done".into());
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            if !st.running {
+                return Err("The gateway is not connected".into());
+            }
+            let waiting = |v: &NodeView| v.ping.as_ref().is_some_and(|p| p.state == "waiting");
+            if st.nodes.values().filter(|v| waiting(v)).count() >= PINGS_AT_ONCE {
+                return Err("Wait for the earlier pings to end".into());
+            }
+            let v = st.nodes.get_mut(id).ok_or("The gateway does not know this node")?;
+            if v.is_gateway {
+                return Err("This node is the gateway".into());
+            }
+            if waiting(v) {
+                return Err("Wait for the answer to the last ping".into());
+            }
+            v.ping = Some(PingView { sent_ts: now(), state: "waiting".into(), ms: None, out: Vec::new(), back: Vec::new(), silent: false });
+        }
+        self.out.send(Out::Line(format!("ping {id}"))).map_err(|_| "The gateway stopped".to_string())
     }
     /// Ask this node next, still within the airtime budget
     pub fn ask_now(&self, id: &str) {
@@ -251,7 +413,12 @@ fn decorate(mut s: Snapshot, acl: &Acl, key_pub: &Arc<Mutex<Option<String>>>) ->
 /// What the app last knew, from the history: shown until fresh answers arrive.
 pub fn from_history(conn: &rusqlite::Connection) -> BTreeMap<String, NodeView> {
     let mut m = BTreeMap::new();
+    let removed = db::removed(conn).unwrap_or_default();
+    let forgotten = db::forgotten(conn).unwrap_or_default();
     for (ts, _via, s) in db::latest(conn).unwrap_or_default() {
+        if removed.contains_key(&s.id) || forgotten.contains_key(&s.id) {
+            continue;
+        }
         m.insert(s.id.clone(), NodeView { id: s.id.clone(), status_ts: Some(ts), noise: db::last_noise(conn, &s.id), status: Some(s), ..Default::default() });
     }
     m
@@ -272,7 +439,7 @@ fn local_status(n: &NodeInfo) -> RemoteStatus {
         cell: n.cell.clone(),
         // `info` gives the cut-off and sleep, not the beacon interval
         settings: (n.lowbatt.is_some() || n.sleep.is_some())
-            .then(|| console::Settings { lowbatt: n.lowbatt, beacon_s: None, sleep: n.sleep }),
+            .then(|| console::Settings { lowbatt: n.lowbatt, beacon_s: None, sleep: n.sleep, relay: n.relay, duty: n.duty, rxboost: n.rxboost }),
         board: n.board.clone(),
         noise_dbm: n.noise_dbm,
         nbrs: n.nbrs.clone(),
@@ -289,7 +456,9 @@ pub fn start(
     on_change: impl Fn(Snapshot) + Send + 'static,
 ) -> Gateway {
     let stop = Arc::new(AtomicBool::new(false));
-    let state = Arc::new(Mutex::new(Snapshot { running: true, via: Some(conn.label()), nodes: known, ..Default::default() }));
+    let removed = db::removed(&db.lock().unwrap()).unwrap_or_default();
+    let forgotten = db::forgotten(&db.lock().unwrap()).unwrap_or_default();
+    let state = Arc::new(Mutex::new(Snapshot { running: true, via: Some(conn.label()), nodes: known, removed, forgotten, ..Default::default() }));
     let (out_tx, out_rx) = channel();
     let fw: Fw = Arc::new(Mutex::new(None));
     let g = Gateway { stop: stop.clone(), state: state.clone(), out: out_tx, acl: acl.clone(), key_pub: key_pub.clone(), fw: fw.clone() };
@@ -310,6 +479,9 @@ pub fn start(
         }
         let mut s = state.lock().unwrap();
         s.fw = ended;
+        for v in s.nodes.values_mut() {
+            finish(v, &db, "no answer", Some("The connection to the gateway ended before the node answered. Its next status will show whether it was applied.".into()), false);
+        }
         s.running = false;
         s.asking = None;
         if let Err(e) = r {
@@ -424,9 +596,16 @@ fn run(
                 let _ = db::add_status(&db.lock().unwrap(), ts, "local", &s);
                 let mut st = state.lock().unwrap();
                 st.gateway = Some(n.id.clone());
+                // the gateway itself is always shown
+                if st.removed.remove(&n.id).is_some() {
+                    let _ = db::set_removed(&db.lock().unwrap(), &n.id, false, ts);
+                }
+                if st.forgotten.remove(&n.id).is_some() {
+                    let _ = db::set_forgotten(&db.lock().unwrap(), &n.id, false, ts);
+                }
                 st.error = None;
                 for r in &n.routes_to {
-                    if r.dst != n.id {
+                    if r.dst != n.id && !away(&mut st, &db, &r.dst, Some(ts)) {
                         let v = st.nodes.entry(r.dst.clone()).or_insert_with(|| NodeView { id: r.dst.clone(), ..Default::default() });
                         v.hops = Some(r.hops);
                     }
@@ -435,6 +614,7 @@ fn run(
                 v.is_gateway = true;
                 v.hops = Some(0);
                 v.noise = db::exact_noise(&s.nbrs).map(|n| (now(), n)).or(v.noise);
+                kept_power_lost(v, s.power_dbm);
                 v.status = Some(s);
                 v.status_ts = Some(ts);
                 changed = true;
@@ -487,6 +667,12 @@ fn run(
             let t = now();
             let mut st = state.lock().unwrap();
             for v in st.nodes.values_mut() {
+                if let Some(p) = v.ping.as_mut().filter(|p| p.state == "waiting" && t > p.sent_ts + PING_WITHIN) {
+                    p.state = "no answer".into();
+                    p.silent = true;
+                    let _ = db::add_ping(&db.lock().unwrap(), p.sent_ts, &v.id, p);
+                    changed = true;
+                }
                 if v.pending.as_ref().is_some_and(|p| t > p.sent_ts + ACK_WITHIN) {
                     let flooded = v.pending.as_ref().unwrap().flooded;
                     let note = if flooded {
@@ -495,6 +681,23 @@ fn run(
                         "The gateway did not confirm sending it."
                     };
                     finish(v, db, "no answer", Some(note.into()), false);
+                    changed = true;
+                }
+            }
+        }
+        // a kept power the node took on trial: confirm it inside the trial's 60 s
+        let confirms: Vec<(String, i32)> = {
+            let st = state.lock().unwrap();
+            st.nodes.values().filter(|v| v.pending.is_none()).filter_map(|v| Some((v.id.clone(), v.confirm_due?))).collect()
+        };
+        for (id, dbm) in confirms {
+            let made = keeper(&id, dbm, true);
+            let mut st = state.lock().unwrap();
+            if let Some(v) = st.nodes.get_mut(&id) {
+                v.confirm_due = None; // once: without a key, or unheard, the node goes back and the next status shows it
+                if let Some((line, p)) = made {
+                    v.pending = Some(p);
+                    lines_out.push(line);
                     changed = true;
                 }
             }
@@ -513,7 +716,7 @@ fn run(
                     .collect()
             };
             for (id, dbm) in due {
-                if let Some((line, p)) = keeper(&id, dbm) {
+                if let Some((line, p)) = keeper(&id, dbm, false) {
                     let mut st = state.lock().unwrap();
                     if let Some(v) = st.nodes.get_mut(&id) {
                         v.pending = Some(p);
@@ -551,6 +754,7 @@ fn run(
                 }
             } else if last_info.map_or(true, |t| t.elapsed() > INFO_EVERY) {
                 send(&mut conn, "info", &mut last_write)?;
+                send(&mut conn, "nbrdump", &mut last_write)?;   // how old each neighbour's signal reading is
                 send(&mut conn, "rf", &mut last_write)?;
                 cap = Some(Capture { text: String::new(), last: Instant::now(), started: Instant::now() });
                 last_info = Some(Instant::now());
@@ -562,6 +766,7 @@ fn run(
                 let pick = {
                     let st = state.lock().unwrap();
                     let gw = st.gateway.clone().unwrap_or_default();
+                    urgent.retain(|id| !st.removed.contains_key(id) && !st.forgotten.contains_key(id));
                     let due = |id: &String| asked_at.get(id).map_or(true, |t| t.elapsed() > EVERY);
                     let urgent_pick = urgent.iter().find(|id| **id != gw).cloned();
                     urgent_pick.or_else(|| {
@@ -619,7 +824,18 @@ fn finish(v: &mut NodeView, db: &Arc<Mutex<rusqlite::Connection>>, result: &str,
         v.power_kept = p.dbm;
         v.power_sent_ts = Some(t);
     }
+    // saved on the node: it starts with this power, so there is nothing left to keep from here
+    if result == "applied" && p.what == SAVE_POWER {
+        v.power_kept = None;
+        v.power_sent_ts = None;
+    }
     if p.keep && result == "applied" {
+        // sent again after a restart, it was a lowering: the node runs it on trial. Its answer
+        // came in at that power, which is what the trial is there to show, and the operator
+        // kept this value before.
+        if provisional && p.cmd == crate::sign::CMD_POWER {
+            v.confirm_due = p.dbm;
+        }
         return; // a routine keep-alive: leave the operator's last outcome on show
     }
     v.last = Some(Outcome {
@@ -653,28 +869,47 @@ fn apply(
             .map(|v| v.id.clone())
     };
     match ev {
+        Event::Ping(p) => {
+            let Some(w) = st.nodes.get_mut(&p.id).and_then(|v| v.ping.as_mut()).filter(|w| w.state == "waiting") else { return false };
+            w.state = if p.ms.is_some() { "answered" } else { "no answer" }.into();
+            w.ms = p.ms;
+            w.out = p.out;
+            w.back = p.back;
+            let _ = db::add_ping(&db.lock().unwrap(), w.sent_ts, &p.id, w);
+            true
+        }
         Event::Status(s) => {
             let _ = db::add_status(&db.lock().unwrap(), ts, "air", &s);
             if asking.as_ref().is_some_and(|(id, _)| *id == s.id) {
                 *asking = None;
                 st.asking = None;
             }
+            if away(&mut st, db, &s.id, Some(ts)) {
+                return true;
+            }
             let v = st.nodes.entry(s.id.clone()).or_insert_with(|| NodeView { id: s.id.clone(), ..Default::default() });
             v.answered += 1;
             v.missed_in_row = 0;
             v.noise = db::exact_noise(&s.nbrs).map(|n| (now(), n)).or(v.noise);
+            kept_power_lost(v, s.power_dbm);
             v.status = Some(s);
             v.status_ts = Some(ts);
             true
         }
         Event::Batt(b) => {
             let _ = db::add_batt(&db.lock().unwrap(), ts, &b);
+            if away(&mut st, db, &b.id, Some(ts.saturating_sub(b.age_s as u64))) {
+                return false;
+            }
             let v = st.nodes.entry(b.id.clone()).or_insert_with(|| NodeView { id: b.id.clone(), ..Default::default() });
             v.batt = Some(b);
             v.batt_ts = Some(ts);
             true
         }
         Event::Ann(a) => {
+            if away(&mut st, db, &a.id, None) {
+                return false;
+            }
             let v = st.nodes.entry(a.id.clone()).or_insert_with(|| NodeView { id: a.id.clone(), ..Default::default() });
             let changed = v.verified != a.ok || (a.pub_hex.is_some() && v.pub_hex != a.pub_hex);
             v.verified = a.ok;
@@ -770,6 +1005,205 @@ mod tests {
         panic!("timed out: {what}: {:?}", g.snapshot().fw)
     }
 
+    /// The gateway node's `[ping]` line ends the ping that waits on that node, and is kept
+    #[test]
+    fn a_ping_result_lands_on_the_node_and_in_the_history() {
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let state = Arc::new(Mutex::new(Snapshot { running: true, ..Default::default() }));
+        let waiting = || PingView { sent_ts: 100, state: "waiting".into(), ms: None, out: vec![], back: vec![], silent: false };
+        state.lock().unwrap().nodes.insert(NODE.into(), NodeView { id: NODE.into(), ping: Some(waiting()), ..Default::default() });
+        let hop = |id8: &str, rssi, blind| PingHop { id8: id8.into(), rssi, snr: 4, blind };
+        let answer = console::Ping { id: NODE.into(), seq: 3, ms: Some(1840), out: vec![hop("E30BAA52", -97, true), hop("3B48E8AD", -71, false)], back: vec![hop("8EBA9EF8", -60, false)] };
+        let (mut asking, mut urgent) = (None, Vec::new());
+        // one for a node nothing was sent to changes nothing
+        assert!(!apply(Event::Ping(console::Ping { id: GW.into(), ..answer.clone() }), &db, &state, &mut asking, &mut urgent));
+        assert!(apply(Event::Ping(answer.clone()), &db, &state, &mut asking, &mut urgent));
+        let got = state.lock().unwrap().nodes[NODE].ping.clone().unwrap();
+        assert_eq!((got.state.as_str(), got.ms, got.out.len(), got.back.len()), ("answered", Some(1840), 2, 1));
+        // the same line again (nothing waits any more) is not counted twice
+        assert!(!apply(Event::Ping(answer), &db, &state, &mut asking, &mut urgent));
+        state.lock().unwrap().nodes.get_mut(NODE).unwrap().ping = Some(PingView { sent_ts: 200, ..waiting() });
+        assert!(apply(Event::Ping(console::Ping { id: NODE.into(), seq: 4, ms: None, out: vec![], back: vec![] }), &db, &state, &mut asking, &mut urgent));
+        assert_eq!(state.lock().unwrap().nodes[NODE].ping.as_ref().unwrap().state, "no answer");
+        let kept = db::pings(&db.lock().unwrap(), NODE, 10).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!((kept[0].ts, kept[0].ms), (200, None), "newest first");
+        assert_eq!((kept[1].ts, kept[1].ms, kept[1].out[0].clone(), kept[1].back.len()), (100, Some(1840), hop("E30BAA52", -97, true), 1));
+    }
+
+    /// One ping at a time for a node, none to the gateway itself or to a node it does not know
+    #[test]
+    fn a_ping_is_refused_when_it_cannot_be_sent() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let mut known = BTreeMap::new();
+        known.insert(NODE.to_string(), NodeView { id: NODE.into(), ..Default::default() });
+        known.insert(GW.to_string(), NodeView { id: GW.into(), is_gateway: true, ..Default::default() });
+        let g = start(Box::new(Fake { out: Vec::new(), sent: sent.clone() }), db, known, Arc::new(|_| String::new()), Arc::new(Mutex::new(None)), Arc::new(|_, _, _| None), |_| {});
+        assert!(g.ping("00000000000000000000000000000001").is_err());
+        assert!(g.ping(GW).is_err());
+        g.ping(NODE).unwrap();
+        assert_eq!(g.ping(NODE).unwrap_err(), "Wait for the answer to the last ping");
+        for _ in 0..300 {
+            if sent.lock().unwrap().iter().any(|l| *l == format!("ping {NODE}")) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the ping did not go out: {:?}", sent.lock().unwrap());
+    }
+
+    /// A power saved on the node is no longer kept from here; any other setting leaves it kept
+    #[test]
+    fn a_saved_power_is_not_kept_any_more() {
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let p = |what: &str| Pending { what: what.into(), value: "20 dBm".into(), cmd: crate::sign::CMD_SET, counter: 1, sent_ts: now(), flooded: true, dbm: None, keep: false, db_row: 0 };
+        let mut v = NodeView { id: NODE.into(), power_kept: Some(20), power_sent_ts: Some(9), pending: Some(p("Name")), ..Default::default() };
+        finish(&mut v, &db, "applied", None, false);
+        assert_eq!(v.power_kept, Some(20));
+        v.pending = Some(p(SAVE_POWER));
+        finish(&mut v, &db, "no answer", None, false);
+        assert_eq!(v.power_kept, Some(20), "an older node did not answer: keep on keeping it");
+        v.pending = Some(p(SAVE_POWER));
+        finish(&mut v, &db, "applied", None, false);
+        assert_eq!((v.power_kept, v.power_sent_ts), (None, None));
+        assert_eq!(v.last.unwrap().what, SAVE_POWER);
+    }
+
+    /// A node that restarted reports its saved power: the kept one is due again at once, is
+    /// confirmed when the node takes it on trial, and is given up after `KEEP_TRIES`
+    #[test]
+    fn a_kept_power_is_sent_again_when_the_node_lost_it() {
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let old = now() - 3600;
+        let mut v = NodeView { id: NODE.into(), power_kept: Some(10), power_sent_ts: Some(old), ..Default::default() };
+        kept_power_lost(&mut v, Some(10));
+        assert_eq!(v.power_sent_ts, Some(old), "it runs at the kept power: nothing to do");
+        kept_power_lost(&mut v, None);
+        assert_eq!(v.power_sent_ts, Some(old), "a status without a power says nothing");
+        kept_power_lost(&mut v, Some(22));
+        assert_eq!((v.power_sent_ts, v.keep_tries), (Some(0), 1), "due now");
+        // the POWER goes out; a status from before it must not count as a second loss
+        v.power_sent_ts = Some(now());
+        kept_power_lost(&mut v, Some(22));
+        assert_eq!(v.keep_tries, 1);
+        // the node lowers on trial: the app confirms, and does not show the trial to the operator
+        v.pending = Some(Pending { what: "Transmit power".into(), value: "10 dBm (kept)".into(), cmd: crate::sign::CMD_POWER, counter: 1, sent_ts: now(), flooded: true, dbm: Some(10), keep: true, db_row: 0 });
+        kept_power_lost(&mut v, Some(22));
+        assert_eq!(v.keep_tries, 1, "not while a command is out");
+        finish(&mut v, &db, "applied", None, true);
+        assert_eq!((v.confirm_due, v.power_kept, v.last.is_none()), (Some(10), Some(10), true));
+        // the CONFIRM is answered: kept again, and the next status agrees
+        v.confirm_due = None;
+        v.pending = Some(Pending { what: "Transmit power".into(), value: "10 dBm (kept)".into(), cmd: crate::sign::CMD_CONFIRM, counter: 2, sent_ts: now(), flooded: true, dbm: Some(10), keep: true, db_row: 0 });
+        finish(&mut v, &db, "applied", None, false);
+        assert_eq!(v.power_kept, Some(10));
+        v.power_sent_ts = Some(old);
+        kept_power_lost(&mut v, Some(10));
+        assert_eq!(v.keep_tries, 0);
+        // a node that never takes it: three tries, then the app stops and says so
+        for n in 1..=KEEP_TRIES {
+            kept_power_lost(&mut v, Some(22));
+            assert_eq!((v.keep_tries, v.power_sent_ts), (n, Some(0)));
+            v.power_sent_ts = Some(old);
+        }
+        kept_power_lost(&mut v, Some(22));
+        assert_eq!((v.power_kept, v.power_sent_ts), (None, None));
+        let o = v.last.unwrap();
+        assert_eq!(o.result, "refused");
+        assert!(o.note.unwrap().contains("22 dBm"));
+    }
+
+    /// A node removed for good is gone until it is heard again, and what the gateway still
+    /// remembers of it does not count
+    #[test]
+    fn a_forgotten_node_comes_back_when_heard_again() {
+        let c = db::open(std::path::Path::new(":memory:")).unwrap();
+        db::add_status(&c, 100, "air", &RemoteStatus { id: NODE.into(), ..Default::default() }).unwrap();
+        let known = from_history(&c);
+        let db = Arc::new(Mutex::new(c));
+        let g = start(Box::new(Fake { out: vec![], sent: Default::default() }), db.clone(), known, Arc::new(|_| String::new()), Default::default(), Arc::new(|_, _, _| None), |_| {});
+        g.remove_node(NODE, true).unwrap();
+        db::set_forgotten(&db.lock().unwrap(), NODE, true, now()).unwrap();
+        assert!(!g.snapshot().nodes.contains_key(NODE) && g.snapshot().removed.is_empty(), "not among the hidden ones");
+        assert!(!from_history(&db.lock().unwrap()).contains_key(NODE), "nor back at the next start");
+        let ev = |e| apply(e, &db, &g.state, &mut None, &mut Vec::new());
+        // just removed: a reply on its way, an old battery report, the announce the gateway keeps
+        ev(Event::Status(RemoteStatus { id: NODE.into(), ..Default::default() }));
+        ev(Event::Batt(BattReport { id: NODE.into(), mv: Some(3900), pct: Some(70), age_s: 5 }));
+        assert!(!g.snapshot().nodes.contains_key(NODE));
+        // later: the gateway's memory still does not count, a battery report from before neither
+        g.state.lock().unwrap().forgotten.insert(NODE.into(), now() - FORGET_QUIET_S - 60);
+        ev(Event::Ann(console::Ann { id: NODE.into(), ok: true, pub_hex: None }));
+        ev(Event::Batt(BattReport { id: NODE.into(), mv: Some(3900), pct: Some(70), age_s: 3600 }));
+        assert!(!g.snapshot().nodes.contains_key(NODE));
+        // heard itself: back, and no longer marked
+        ev(Event::Batt(BattReport { id: NODE.into(), mv: Some(3900), pct: Some(70), age_s: 5 }));
+        assert!(g.snapshot().nodes.contains_key(NODE));
+        assert!(db::forgotten(&db.lock().unwrap()).unwrap().is_empty());
+        g.stop();
+    }
+
+    /// A removed node stays away though the gateway still routes to it, and comes back when asked for
+    #[test]
+    fn a_removed_node_stays_removed() {
+        let c = db::open(std::path::Path::new(":memory:")).unwrap();
+        for id in [NODE, GW] {
+            db::add_status(&c, 100, "air", &RemoteStatus { id: id.into(), ..Default::default() }).unwrap();
+        }
+        assert_eq!(from_history(&c).len(), 2);
+        db::set_removed(&c, NODE, true, 200).unwrap();
+        assert!(!from_history(&c).contains_key(NODE));
+        let known = from_history(&c);
+        let db = Arc::new(Mutex::new(c));
+        let g = start(Box::new(Fake { out: vec![], sent: Default::default() }), db.clone(), known, Arc::new(|_| String::new()), Default::default(), Arc::new(|_, _, _| None), |_| {});
+        assert!(g.snapshot().removed.contains_key(NODE), "remembered from the last time");
+        let ev = |e| apply(e, &db, &g.state, &mut None, &mut Vec::new());
+        ev(Event::Batt(BattReport { id: NODE.into(), mv: Some(3900), pct: Some(70), age_s: 1 }));
+        ev(Event::Status(RemoteStatus { id: NODE.into(), ..Default::default() }));
+        assert!(!g.snapshot().nodes.contains_key(NODE));
+        db::set_removed(&db.lock().unwrap(), NODE, false, 0).unwrap();
+        let v = from_history(&db.lock().unwrap()).remove(NODE);
+        g.restore_node(NODE, v);
+        assert!(g.snapshot().nodes[NODE].status.is_some());
+        g.remove_node(NODE, false).unwrap();
+        assert!(!g.snapshot().nodes.contains_key(NODE));
+        g.stop();
+    }
+
+    /// When the connection ends, a waiting command is closed, and a kept power passes on
+    #[test]
+    fn a_lost_connection_leaves_nothing_hanging() {
+        struct Gone;
+        impl Conn for Gone {
+            fn write(&mut self, _: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+            fn read(&mut self, _: &mut Vec<u8>, _: Duration) -> Result<(), String> {
+                std::thread::sleep(Duration::from_millis(100));
+                Err("unplugged".into())
+            }
+            fn label(&self) -> String {
+                "test".into()
+            }
+        }
+        let db = Arc::new(Mutex::new(db::open(std::path::Path::new(":memory:")).unwrap()));
+        let p = Pending { what: "Name".into(), value: "x".into(), cmd: 7, counter: 1, sent_ts: now(), flooded: true, dbm: None, keep: false, db_row: 0 };
+        let known = BTreeMap::from([(NODE.to_string(), NodeView { id: NODE.into(), power_kept: Some(5), power_sent_ts: Some(9), pending: Some(p), ..Default::default() })]);
+        let g = start(Box::new(Gone), db, known, Arc::new(|_| String::new()), Default::default(), Arc::new(|_, _, _| None), |_| {});
+        for _ in 0..200 {
+            if !g.snapshot().running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let s = g.snapshot();
+        assert_eq!(s.error.as_deref(), Some("unplugged"));
+        assert_eq!(s.nodes[NODE].last.as_ref().unwrap().result, "no answer");
+        let h = g.hand_over();
+        assert_eq!((h[NODE].power_kept, h[NODE].pending.is_none()), (Some(5), true));
+    }
+
     /// The loop hands the install watch the answer, the beacons and the end of the gateway
     #[test]
     fn an_install_is_watched() {
@@ -780,7 +1214,7 @@ mod tests {
         let key = Arc::new(Mutex::new(None));
         let status = RemoteStatus { id: NODE.into(), fw: Some("0.18.0".into()), ..Default::default() };
         let known = BTreeMap::from([(NODE.to_string(), NodeView { id: NODE.into(), status: Some(status), ..Default::default() })]);
-        let g = start(Box::new(Fake { out: vec![], sent: sent.clone() }), db.clone(), known, Arc::new(|_| "allowed".into()), key, Arc::new(|_, _| None), |_| {});
+        let g = start(Box::new(Fake { out: vec![], sent: sent.clone() }), db.clone(), known, Arc::new(|_| "allowed".into()), key, Arc::new(|_, _, _| None), |_| {});
         let p = |what: &str, counter| Pending {
             what: what.into(), value: String::new(), cmd: crate::sign::CMD_SET, counter, sent_ts: now(), flooded: false, dbm: None, keep: false, db_row: 0,
         };

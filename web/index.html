@@ -68,6 +68,8 @@
   .bar > div { height:100%; width:0; background:var(--acc); transition:width .2s; }
   #log, #provLog { font-family:ui-monospace,monospace; font-size:11.5px; color:var(--dim); white-space:pre-wrap;
          background:#0b1118; border-radius:8px; padding:10px; max-height:200px; overflow:auto; margin-top:10px; }
+  #notesWarn { border:1px solid var(--warn); color:var(--warn); border-radius:8px; padding:8px 12px; font-weight:600; }
+  #notes ul { margin:4px 0 10px; padding-left:20px; }
   .pill { padding:2px 9px; border-radius:11px; font-size:12px; background:#26303d; color:var(--dim); }
   .pill.ok { color:var(--ok); } .pill.bad { color:var(--bad); } .pill.warn { color:var(--warn); }
   .mono { font-family:ui-monospace,monospace; }
@@ -129,6 +131,27 @@
         el.title = 'no ./fw/version.txt — local checkout? run scripts/refresh_web_fw.sh to stage firmware';
       });
   })();
+  // What is new: ./notes.json, newest first. Each entry: v, date, items[], and warn for a change
+  // that needs action (shown in a box of its own). Text only: nothing in it is taken as HTML.
+  function showNotes(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    var $ = function (id) { return document.getElementById(id); };
+    var items = function (ul, n) { (n.items || []).forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); }); };
+    var now = list[0];
+    $('notesHead').textContent = 'What is new in ' + now.v;
+    $('notesNow').textContent = ''; items($('notesNow'), now);
+    $('notesWarn').textContent = now.warn || ''; $('notesWarn').classList.toggle('hide', !now.warn);
+    var old = $('notesOld'); old.textContent = '';
+    list.slice(1).forEach(function (n) {
+      var h = document.createElement('b'); h.textContent = n.v + (n.date ? '  (' + n.date + ')' : ''); old.appendChild(h);
+      if (n.warn) { var w = document.createElement('p'); w.textContent = n.warn; old.appendChild(w); }
+      var ul = document.createElement('ul'); items(ul, n); old.appendChild(ul);
+    });
+    $('notes').classList.remove('hide');
+  }
+  window.addEventListener('DOMContentLoaded', function () {
+    fetch('notes.json', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(showNotes).catch(function () {});
+  });
 </script>
 <main>
 
@@ -147,6 +170,7 @@
     <div class="row">
       <select id="board">
         <option value="" selected>Choose your board…</option>
+        <option value="bq-stationg2-esp32s3">BQ Station G2 (ESP32-S3, untested)</option>
         <option value="generic-promicro-nrf52840">Generic Pro Micro nRF52840 (“faketec”)</option>
         <option value="heltec-t114-nrf52840">Heltec T114 (nRF52840)</option>
         <option value="heltec-v3-esp32s3">Heltec WiFi LoRa 32 V3 (ESP32-S3, with screen)</option>
@@ -169,6 +193,9 @@
       appears as a <b>new</b> port that you pick once more. Tick "already in bootloader" for a
       new board or one you have double-tapped reset on (a T1000-E has no reset button: hold its
       button while you plug in the cable). Flash every node with the same version.</p>
+    <p class="hint"><b>To wipe a node</b> (as new: no settings, a new node id, no pairings): flash it,
+      then press <b>Erase this node</b> at the end of the next page. An ESP32 board can also be erased
+      in the flashing dialog (“Erase device”).</p>
     <details style="margin:6px 0 12px">
       <summary class="hint" style="cursor:pointer;margin:0">Firmware source</summary>
       <p class="hint">Firmware is served from <code>./fw/</code>
@@ -177,6 +204,16 @@
         <input type="text" id="fwBase" value="" placeholder="firmware source (blank = ./fw/)" style="flex:1">
       </div>
     </details>
+    <div id="notes" class="hide">
+      <h3 id="notesHead">What is new</h3>
+      <p id="notesWarn" class="hide" role="alert"></p>
+      <ul id="notesNow" class="hint"></ul>
+      <details style="margin:6px 0 12px">
+        <summary class="hint" style="cursor:pointer;margin:0">Earlier versions</summary>
+        <div id="notesOld" class="hint"></div>
+        <p class="hint"><a href="https://github.com/thatSFguy/reticulum-lora-mesh/releases" target="_blank" rel="noopener">All releases, with full notes ↗</a></p>
+      </details>
+    </div>
     <div class="row">
       <button class="act primary" onclick="doFlash()">Connect &amp; flash →</button>
       <button class="act" onclick="setStep(3)">Already flashed: just set it up →</button>
@@ -254,7 +291,7 @@
 
     <div class="card">
       <h3>What is this node?</h3>
-      <div class="roles">
+      <div class="roles" id="roles">
         <div class="role" id="card_companion">
           <span class="pill ok">✓ this node</span><b>Companion</b>
           <p>A phone or computer attaches to it. Turns on Reticulum (RNode) mode and Bluetooth,
@@ -264,11 +301,11 @@
         <div class="role" id="card_repeater">
           <span class="pill ok">✓ this node</span><b>Repeater</b>
           <p>Relays only, usually on solar. Turns Reticulum mode and Bluetooth off, turns sleep
-            on. Then calibrate the battery, set the cut-off and the controller key below.</p>
+            on. Then check the battery reading, set the cut-off and the controller key below.</p>
           <button class="act" id="role_repeater">Set up as repeater</button>
         </div>
       </div>
-      <p class="hint"><b id="role_txt"></b> The buttons set the items below in one go. You can still change each one.</p>
+      <p class="hint"><b id="role_txt"></b> <span id="role_hint">The buttons set the items below in one go. You can still change each one.</span></p>
     </div>
 
     <div class="card">
@@ -341,9 +378,10 @@
         <input id="batt_mv" type="number" step="0.01" placeholder="measured V (4.02) or mV (4020)" style="width:16rem">
         <button class="act" id="batt_cal">Calibrate</button>
       </div>
-      <p class="hint">Measure the battery with a meter, enter the value, then Calibrate. The node
-        derives its ADC scale from that one reading, stores it in flash (survives firmware updates),
-        and reports battery as mV + % from then on.</p>
+      <p class="hint">Most boards know their battery circuit and need nothing here. A <b>generic Pro Micro</b>
+        does not, as its resistors vary: measure the battery with a meter, enter the value, then Calibrate.
+        The node keeps it over firmware updates. On any board this corrects a reading that is off. The XIAO
+        ESP32-S3 and the WHY2025 badge cannot measure their battery.</p>
     </div>
 
     <div class="card">
@@ -379,7 +417,7 @@
       <p class="hint">For a <b>repeater</b> on battery or solar. <b>Sleep</b> lets the processor
         sleep between radio events (the radio keeps listening). The <b>low-battery cut-off</b>
         turns the radio off below the cut level and restarts the node at the resume level, so a
-        flat battery can recharge. It needs the battery calibration above.</p>
+        flat battery can recharge. A generic Pro Micro needs the battery calibration above.</p>
       <div class="row">
         <span class="hint" style="margin:0">sleep: <b id="sleep_val">—</b></span>
         <button class="act" id="sleep_on">Sleep on</button>
@@ -391,6 +429,31 @@
         <label class="hint" style="margin:0">resume <input id="lb_res" type="number" min="2950" max="4300" step="50" value="3600" style="width:6rem"> mV</label>
         <button class="act" id="lb_set">Turn on</button>
         <button class="act" id="lb_off">Turn off</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Relaying and radio limits <span id="ck-opt" class="pill">pending</span></h3>
+      <p class="hint">Needs firmware 0.26.0 or newer. <b>Relay</b>: turn it off on a node that
+        moves, such as one in a car; routes through it would break as it drives away. It still
+        sends and receives its own traffic. <b>Transmit limit</b>: the most of the time the node
+        may transmit, averaged over ten minutes; 100 = no limit. <b>Receive gain boost</b>: the
+        radio chip's more sensitive receive mode, for about 1 mA.</p>
+      <div class="row">
+        <span class="hint" style="margin:0">relay: <b id="relay_val">—</b></span>
+        <button class="act" id="relay_on">Relay on</button>
+        <button class="act" id="relay_off">Relay off</button>
+      </div>
+      <div class="row">
+        <span class="hint" style="margin:0">transmit limit: <b id="duty_val">—</b></span>
+        <label class="hint" style="margin:0"><input id="duty_in" type="number" min="1" max="100" step="1" value="100" style="width:6rem"> % of the time</label>
+        <button class="act" id="duty_set">Set</button>
+      </div>
+      <div class="row">
+        <span class="hint" style="margin:0">receive gain boost: <b id="rxb_val">—</b></span>
+        <button class="act" id="rxb_on">On</button>
+        <button class="act" id="rxb_off">Off</button>
+        <button class="act" id="rxb_def">Board default</button>
       </div>
     </div>
 
@@ -414,6 +477,15 @@
         <button class="act" id="cmdsend">Send</button>
       </div>
       <div id="provLog"></div>
+    </div>
+
+    <div class="card">
+      <h3>Erase this node</h3>
+      <p class="hint">Makes the node as new: every setting, its radio settings, its name, its
+        Bluetooth pairings and its controller key are gone, and it gets a <b>new node id</b>, so
+        others see it as another node. The firmware stays. For a node that changes hands or
+        misbehaves. Needs firmware 0.26.2 or newer.</p>
+      <div class="row"><button class="act" id="eraseNode" style="border-color:#c0392b;color:#c0392b">Erase this node…</button></div>
     </div>
 
     <div class="row" style="margin-top:14px">
@@ -504,6 +576,11 @@
       <label class="hint" style="margin:0">cut <input type="number" id="rem_cut" min="2800" max="4000" step="50" value="3300" style="width:6rem"> mV</label>
       <label class="hint" style="margin:0">resume <input type="number" id="rem_res" min="2950" max="4300" step="50" value="3600" style="width:6rem"> mV</label>
       <button class="act" id="rem_lb_set">Turn on</button><button class="act" id="rem_lb_off">Turn off</button></div>
+    <div class="row"><span class="lab">Battery reading</span>
+      <input type="number" id="rem_batt" step="0.01" placeholder="measured V, e.g. 3.95" style="width:14rem">
+      <button class="act" id="rem_batt_cal">Calibrate</button></div>
+    <p class="hint">Measure the battery with a meter while the node runs from it, with USB unplugged:
+      USB changes what some boards read. Needs firmware newer than 0.22.0-3.</p>
     <div class="row"><span class="lab">Location</span>
       <input type="text" id="rem_loc" placeholder="latitude, longitude" style="width:18rem">
       <button class="act" id="rem_loc_pick" type="button">Pick on map</button>
@@ -511,9 +588,20 @@
     <div class="row"><span class="lab">TX power</span>
       <input type="range" id="rem_pwr" min="-9" max="22" value="14" style="flex:1;min-width:10rem">
       <span class="mono"><span id="rem_pwr_val">14</span> dBm</span>
-      <button class="act" id="rem_pwr_set">Set</button></div>
+      <button class="act" id="rem_pwr_set">Set</button><button class="act" id="rem_pwr_save">Save on node</button></div>
     <p class="hint">Power set this way is temporary: the node goes back to its own setting after
-      6 hours without a controller command, and at a restart. The other settings are saved.</p>
+      6 hours without a controller command, and at a restart. <b>Save on node</b> makes the power
+      it runs at now its own setting: set it first, then save (firmware 0.24.3 or newer). The
+      other settings are saved.</p>
+    <div class="row"><span class="lab">Relay</span>
+      <button class="act" id="rem_relay_on">On</button><button class="act" id="rem_relay_off">Off</button></div>
+    <div class="row"><span class="lab">Transmit limit</span>
+      <input type="number" id="rem_duty" min="1" max="100" step="1" value="100" style="width:6rem"> <span class="hint" style="margin:0">% of the time, 100 = no limit</span>
+      <button class="act" id="rem_duty_set">Set</button></div>
+    <div class="row"><span class="lab">Receive gain boost</span>
+      <button class="act" id="rem_rxb_on">On</button><button class="act" id="rem_rxb_off">Off</button><button class="act" id="rem_rxb_def">Board default</button></div>
+    <p class="hint">Relay, transmit limit and receive gain boost need firmware 0.26.0 or newer on the
+      node; an older node does not confirm them. Turn relay off on a node that moves.</p>
     <div class="row"><span class="lab">Restart</span><button class="act" id="rem_reboot">Restart node</button></div>
   </div>
 

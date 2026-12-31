@@ -20,6 +20,14 @@ pub const SET_BEACON: u8 = 3;
 pub const SET_SLEEP: u8 = 5;
 pub const SET_LOWBATT: u8 = 6;
 pub const SET_LOC: u8 = 10;
+/// From firmware 0.22.0-4; an older node does not confirm it
+pub const SET_BATTCAL: u8 = 11;
+/// Save the power the node runs at now. From firmware 0.24.3; an older node does not confirm it
+pub const SET_POWER: u8 = 12;
+/// Relay on/off, boosted receive gain, transmit limit. From firmware 0.26.0; an older node does not confirm them
+pub const SET_RELAY: u8 = 13;
+pub const SET_RXBOOST: u8 = 14;
+pub const SET_DUTY: u8 = 15;
 /// Firmware update: the manifest (size | blake2b-224) and the install (the hash), `lib/mesh/control.h`
 pub const SET_FW: u8 = 8;
 pub const SET_FWGO: u8 = 9;
@@ -112,6 +120,21 @@ pub fn bool_value(on: bool) -> [u8; 32] {
     v
 }
 
+/// Boosted receive gain: "off", "on" or "default" (the board's own).
+pub fn rxboost_value(how: &str) -> Result<[u8; 32], String> {
+    let mut v = [0u8; 32];
+    v[0] = match how { "off" => 0, "on" => 1, "default" => 2, _ => return Err("Receive gain: on, off or default".into()) };
+    Ok(v)
+}
+
+/// Transmit limit in percent of the time, 1 to 100; 100 = none.
+pub fn duty_value(percent: u32) -> Result<[u8; 32], String> {
+    if !(1..=100).contains(&percent) { return Err("The transmit limit is 1 to 100 %".into()); }
+    let mut v = [0u8; 32];
+    v[0] = percent as u8;
+    Ok(v)
+}
+
 /// Low-battery cut-off and resume, mV. (0, 0) = off. Resume 0 lets the node pick (cut-off + 150).
 pub fn lowbatt_value(cutoff: u32, resume: u32) -> Result<[u8; 32], String> {
     let mut v = [0u8; 32];
@@ -126,6 +149,26 @@ pub fn lowbatt_value(cutoff: u32, resume: u32) -> Result<[u8; 32], String> {
     }
     v[..2].copy_from_slice(&(cutoff as u16).to_le_bytes());
     v[2..4].copy_from_slice(&(resume as u16).to_le_bytes());
+    Ok(v)
+}
+
+/// The power to save on the node, dBm: it must be the power the node runs at.
+pub fn power_value(dbm: i32) -> Result<[u8; 32], String> {
+    if !(POWER_MIN..=POWER_MAX).contains(&dbm) {
+        return Err(format!("Power is {POWER_MIN} to {POWER_MAX} dBm"));
+    }
+    let mut v = [0u8; 32];
+    v[0] = dbm as i8 as u8;
+    Ok(v)
+}
+
+/// What a meter reads on the battery, mV. The node scales its own reading to it.
+pub fn battcal_value(mv: u32) -> Result<[u8; 32], String> {
+    if !(2500..=4500).contains(&mv) {
+        return Err("The battery voltage is 2.5 to 4.5 V".into());
+    }
+    let mut v = [0u8; 32];
+    v[..2].copy_from_slice(&(mv as u16).to_le_bytes());
     Ok(v)
 }
 
@@ -214,6 +257,11 @@ mod tests {
         assert!(beacon_value(4).is_err());
         assert_eq!(&lowbatt_value(3300, 3450).unwrap()[..4], &[0xE4, 0x0C, 0x7A, 0x0D]);
         assert!(lowbatt_value(3300, 3400).is_err());
+        assert_eq!(&battcal_value(3650).unwrap()[..3], &[0x42, 0x0E, 0]);
+        assert!(battcal_value(2499).is_err() && battcal_value(4501).is_err());
+        assert_eq!(&power_value(20).unwrap()[..2], &[20, 0]);
+        assert_eq!(power_value(-9).unwrap()[0], 0xF7);
+        assert!(power_value(23).is_err() && power_value(-10).is_err());
         assert!(name_value("012345678901234567890").is_err());
         assert!(parse_id("00000000000000000000000000000000").is_err());
     }

@@ -17,17 +17,18 @@ numbers here (+10%) to arm the check for that board.
 
 | env | flash budget (bytes) | RAM budget (bytes) | baseline flash | baseline RAM | baseline version |
 |---|---|---|---|---|---|
-| `rak-4631-nrf52840` | 344064 | 86016 | 290084 | 67020 | v0.15.0 |
-| `seeed-xiaowio-nrf52840` | 345088 | 87040 | 290556 | 67140 | v0.15.0 |
-| `generic-promicro-nrf52840` | 344064 | 87040 | 290244 | 67140 | v0.15.0 |
+| `rak-4631-nrf52840` | 368640 | 94208 | 290084 | 67020 | v0.15.0 |
+| `seeed-xiaowio-nrf52840` | 365568 | 95232 | 290556 | 67140 | v0.15.0 |
+| `generic-promicro-nrf52840` | 368640 | 95232 | 290244 | 67140 | v0.15.0 |
 | `seeed-wiotrackerl1-nrf52840` | 382976 | 95232 | 347964 | 86276 | 0.18.0-85-gdc3efa7 |
 | `seeed-solar-nrf52840` | 370688 | 93184 | 336252 | 84532 | v0.18.0+ (2026-12-21) |
-| `heltec-t114-nrf52840` | 369664 | 93184 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
+| `heltec-t114-nrf52840` | 373760 | 97280 | 335616 | 84428 | v0.18.0+ (2026-12-21) |
 | `rak-3401-nrf52840` | 370688 | 93184 | 336524 | 84428 | v0.18.0+ (2026-12-21) |
 | `seeed-t1000e-nrf52840` | TBD | TBD | — | — | — |
-| `heltec-v4-esp32s3` | 720896 | 104448 | 428945 | 68000 | v0.15.0 |
+| `heltec-v4-esp32s3` | 753664 | 108544 | 428945 | 68000 | v0.15.0 |
 | `heltec-v3-esp32s3` | 811008 | 111616 | 736425 | 101260 | v0.18.0+ (2026-12-21) |
-| `seeed-xiaowio-esp32s3` | 720896 | 104448 | 432617 | 68268 | v0.15.0 |
+| `seeed-xiaowio-esp32s3` | 720896 | 108544 | 432617 | 68268 | v0.15.0 |
+| `bq-stationg2-esp32s3` | 811008 | 111616 | 733673 | 106140 | v0.24.2+ (2026-12-29) |
 | `lilygo-tlorav21-esp32` | 912384 | 115712 | 829169 | 105008 | v0.18.0-73 |
 | `lilygo-tdeck-esp32s3` | 821248 | 166912 | 746517 | 150872 | v0.21.0+ (2026-12-26) |
 | `why-2025badge-esp32c6` | 963584 | 102400 | 875915 | 92680 | v0.20.0+ (2026-12-24) |
@@ -59,6 +60,9 @@ Baselines were captured from the `main` CI build of v0.15.0
 
 ### Notes / history
 
+- 2026-12: `heltec-v4-esp32s3` flash budget raised by 32 KiB at the operator's request (720896 -> 753664),
+  baseline unchanged. The battery reading without calibration and the noise measurement with its
+  receiver reset add about 11 kB and put it 4.6 kB over (725497). The board uses 11% of chip flash.
 - 2026-12: `lilygo-tdeck-esp32s3` is now the build with the messenger (screen, keyboard, LXMF; no
   Bluetooth) instead of the bare node, which stays as `lilygo-tdeck-nodeonly`, for development.
   Budgets are the new baseline + 10%.
@@ -134,3 +138,56 @@ Baselines were captured from the `main` CI build of v0.15.0
   (`loader/layout.h`). A slot holds 393216 bytes, which is now the hard limit for the
   application; the budgets above stay well under it. The flashed image also carries the
   1.2 kB loader in front of the application.
+- 2026-12: RAM budgets raised by 4 KiB on three nRF52 boards (`rak-4631-nrf52840` 86016 -> 90112,
+  `seeed-xiaowio-nrf52840` and `generic-promicro-nrf52840` 87040 -> 91136), baselines unchanged.
+  Each of the 64 routes now keeps a spare next hop (about 2 kB), used at once when a neighbour
+  stops answering. The boards use 35 to 37% of chip RAM.
+- 2026-12: flash budgets raised by 4 KiB on the same three boards (`rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` 344064 -> 348160, `seeed-xiaowio-nrf52840` 345088 -> 349184),
+  baselines unchanged. Counting a neighbour's missed beacons (0.7 kB) put
+  `generic-promicro-nrf52840` 140 bytes over. The boards use 42% of chip flash; the hard limit
+  is the 393216-byte loader slot.
+- 2026-12: RAM budgets raised by 4 KiB on `heltec-t114-nrf52840` (93184 -> 97280) and
+  `heltec-v4-esp32s3` (104448 -> 108544), baselines unchanged. Blind frames for one-way hops
+  (`lib/mesh/blind.h`: four waiting frames and a send buffer, about 1.7 kB) put them 1004 and
+  1388 bytes over. Both boards use under 40 % of their RAM.
+- 2026-12: flash budgets raised by 4 KiB on three nRF52 boards (`rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` 348160 -> 352256, `seeed-xiaowio-nrf52840` 349184 -> 353280),
+  baselines unchanged. Remembering a destination that was just lost, and announcing it as
+  unreachable (1.4 kB), put two of them 768 and 1356 bytes over and left the third 136 bytes.
+  The boards use 43% of chip flash; the hard limit is the 393216-byte loader slot.
+- 2026-12: flash budgets raised by 4 KiB on three nRF52 boards (`rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` 352256 -> 356352, `seeed-xiaowio-nrf52840` 353280 -> 357376) and
+  the RAM budget by 4 KiB on `seeed-xiaowio-esp32s3` (104448 -> 108544), baselines unchanged.
+  Looking for a Reticulum destination with no known node instead of dropping its packet
+  (`rns_edge`: eight searches, 0.3 kB of RAM, 1 kB of code) put two of the nRF52 boards 640 and
+  1068 bytes over, left the third 56 bytes, and put the ESP32-S3 board 188 bytes over. The
+  nRF52 boards use 43% of chip flash; the hard limit is the 393216-byte loader slot.
+- 2026-12: flash budgets raised by 4 KiB on the same three nRF52 boards (`rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` 356352 -> 360448, `seeed-xiaowio-nrf52840` 357376 -> 361472),
+  baselines unchanged. The ping (`PKT_PING`, `lib/mesh/ping.h`: the route to a node and back, hop
+  by hop) costs about 3.5 kB of code and 0.1 kB of RAM. It put `generic-promicro-nrf52840` 508
+  bytes over and left the other two 88 and 1416 bytes. The loader slot is 393216 bytes, so about
+  36 kB remain on these boards.
+- 2026-12: flash budget raised by 4 KiB on `heltec-t114-nrf52840` (369664 -> 373760), baseline
+  unchanged. Three settings (relay on/off, receive gain over LoRa, a transmit limit) and the
+  settings table that carries them (`lib/mesh/settings.h`) cost about 4.5 kB together and put it
+  720 bytes over. With its screen it is the largest nRF52 build: about 23 kB remain below the
+  393216-byte loader slot. The other nRF52 boards stayed within their budgets.
+- 2026-12: flash budget raised by 4 KiB on `rak-4631-nrf52840` and `generic-promicro-nrf52840`
+  (360448 -> 364544), baselines unchanged. Relaying by role (`relay auto`: a companion does not
+  relay) is a few hundred bytes, on top of the noise median and the settings table, which had
+  left these two under 1 kB. It put them 496 and 1444 bytes over. About 31 kB remain below the
+  393216-byte loader slot.
+- 2026-12: flash budget raised by 4 KiB on `seeed-xiaowio-nrf52840` (361472 -> 365568), baseline
+  unchanged, as on the other two small nRF52 builds just before. `erase all` and the Bluetooth
+  setting kept apart from its state (`ble on` stays on) put it 928 bytes over.
+- 2026-12: `bq-stationg2-esp32s3` added (B&Q Station G2), with the screen library: 733673 flash,
+  106140 RAM. Budgets as for the Heltec V3.
+- 2026-12: sequence numbers on routes (v0.27.0). RAM budget raised by 4 KiB on
+  `rak-4631-nrf52840` (90112 -> 94208), `seeed-xiaowio-nrf52840` and `generic-promicro-nrf52840`
+  (91136 -> 95232); flash budget raised by 4 KiB on `rak-4631-nrf52840` and
+  `generic-promicro-nrf52840` (364544 -> 368640). Baselines unchanged. Each of the 64 routes
+  holds 20 bytes more (the count it carries, the best count and cost ever held, the same for
+  the spare): about 1.5 kB of RAM and 2.4 kB of code. These boards were 12 to 600 bytes under
+  before. About 37% of RAM is in use, and about 27 kB remain below the 393216-byte loader slot.

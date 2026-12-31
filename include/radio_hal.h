@@ -20,6 +20,7 @@
 #include "packet.h"
 #include "radio_watch.h"
 #include "freq_trim.h"
+#include "noise_floor.h"
 #include "board_config.h"
 
 // The radio chip is selected per-board in board_config.h. RadioLib's LR1110 and
@@ -133,10 +134,15 @@ public:
     uint32_t recover_count() const  { return recover_count_; }
     uint32_t late_irq_count() const { return late_irq_; }
     uint8_t  recover_failed() const { return recover_failed_; }
+    const char* recover_why() const { return why_; }   // what the last restart followed
+    // Transmissions that did not end: after several in a row the node keeps quiet (radio_watch.h).
+    const mesh::TxGuard& tx_guard() const { return tx_guard_; }
+    uint32_t tx_quiet_drops() const { return tx_quiet_drops_; }     // frames not sent while quiet
 #ifdef AGN_EVLOG
     // Bench: provoke the faults. Lose the next interrupt; or reset the chip behind our back.
     void test_lose_irq()   { skip_irq_ = true; }
     void test_reset_chip() { radio_.reset(); }
+    void test_stuck_tx(uint8_t n) { stuck_tx_ = n; }   // the next n transmissions never end
 #endif
     uint32_t tx_start_ms() const { return tx_start_ms_; }            // when the last frame went on air
     uint32_t tx_starts() const { return tx_starts_; }
@@ -161,11 +167,27 @@ public:
     int32_t  min_ferr_hz()  const { return ferr_min_; }
     int32_t  max_ferr_hz()  const { return ferr_max_; }
     bool     tcxo() const         { return tcxo_; }
+    const char* amplifier() const;   // which front end was found, null on boards without one
     // Carrier correction of a radio on a plain crystal (freq_trim.h); 0 with a TCXO. The node
     // remembers it: set it before begin().
     int32_t  trim_hz() const      { return trim_.hz(); }
     int32_t  trim_known_hz() const { return trim_.known(); }
     void     set_trim_hz(int32_t hz) { trim_.set(hz); }
+    // What the radio hears with nothing on the air, dBm; 0 = not known yet.
+    int8_t   noise_dbm() const { return noise_.dbm(); }
+    int8_t   noise_peak_dbm() const { return noise_.peak(); }   // the highest 6 s figure of the last 3.5 minutes
+    int8_t   noise_last_dbm() const { return noise_.last(); }   // the newest 6 s figure
+    // Set the receiver up again every few minutes: its automatic gain can stick after a strong
+    // signal and leave it nearly deaf (MeshCore's agc.reset.interval). Skipped while busy.
+    void     set_agc_reset(bool on)  { agc_on_ = on; agc_ms_ = millis(); }
+    bool     agc_reset_on() const    { return agc_on_; }
+    void     agc_reset_soon()        { agc_want_ = true; }     // as soon as the radio is idle
+    // The chip's boosted receive gain (board_config.h LORA_RX_BOOST_DEFAULT). Takes effect when
+    // the receiver is next set up: at begin(), or at once through agc_reset_soon().
+    void     set_rx_boost(bool on)   { rx_boost_ = on; }
+    bool     rx_boost() const        { return rx_boost_; }
+    uint32_t agc_reset_count() const { return agc_count_; }
+    uint32_t agc_reset_ms() const    { return agc_took_ms_; }  // how long the last one took
     uint32_t cad_count() const        { return cad_count_; }
     uint32_t cad_in_frame_count() const { return cad_in_frame_; }
     uint32_t cad_in_pre_count() const   { return cad_in_pre_; }
@@ -177,6 +199,7 @@ private:
     static const uint8_t CAD_MAX_TRIES = 4;   // busy verdicts before sending anyway
 
     int16_t configure();             // bring the chip up from scratch with cfg_
+    void agc_reset();                // set the receiver up again, unless busy
     void recover();                  // the chip stopped answering: configure() again
     void arm_rx();                   // (re)enter continuous receive
     void start_cad();                // kick a channel scan for the pending frame
@@ -209,14 +232,24 @@ private:
     mesh::FreqTrim trim_;
     uint32_t good_rx_ms_ = 0;        // last good frame, or last change of the correction for want of one
     float    carrier_mhz(uint32_t hz) const { return (float)((double)((int64_t)hz + trim_.hz()) / 1.0e6); }
+    mesh::NoiseFloor noise_;
+    static const uint32_t AGC_RESET_MS = 300000;
+    bool     agc_on_ = true, agc_want_ = false;
+    bool     rx_boost_ = LORA_RX_BOOST_DEFAULT != 0;
+    uint32_t agc_ms_ = 0, agc_count_ = 0, agc_took_ms_ = 0;
     uint32_t cad_count_ = 0, cad_in_frame_ = 0, cad_in_pre_ = 0, cad_defer_forced_ = 0;
     uint32_t tx_start_ms_ = 0, tx_starts_ = 0;
     uint32_t op_start_ms_ = 0, op_limit_ms_ = 0;   // the running transmission or scan (radio_watch.h)
     bool     refused_ = false;                     // the chip rejected a command it must accept
     uint32_t recover_count_ = 0, late_irq_ = 0, recover_next_ms_ = 0;
     uint8_t  recover_failed_ = 0;
+    char     why_[112] = "";
+    mesh::TxGuard tx_guard_;
+    uint32_t tx_quiet_drops_ = 0;
+    int16_t  last_err_ = 0;          // the last command the chip refused
 #ifdef AGN_EVLOG
     static volatile bool skip_irq_;
+    uint8_t stuck_tx_ = 0;
 #endif
     bool     rx_defer_ = false;      // holding a scan because a frame is arriving
     uint32_t rx_defer_t0_ = 0;

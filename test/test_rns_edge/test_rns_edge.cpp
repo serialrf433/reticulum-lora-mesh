@@ -105,7 +105,7 @@ static void test_a_announce_then_data() {
     RnsDecision d = E->from_host(V(DATA_SINGLE), 10);
     TEST_ASSERT_EQUAL(RNS_UNICAST, d.action); TEST_ASSERT_TRUE(d.node == A);
     E->clear();
-    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(DATA_SINGLE), 0).action);   // unknown, not dropped
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(V(DATA_SINGLE), 0).action);       // unknown: sent out to find it
     E->from_mesh(B, V(ANNOUNCE_NOAPP), 0);                                     // no-app announce too
     TEST_ASSERT_TRUE(E->from_host(V(DATA_SINGLE), 0).node == B);
     // a HEADER_2 announce binds the same way
@@ -136,11 +136,52 @@ static void test_c_linkrequest_from_host() {
     TEST_ASSERT_EQUAL(RNS_UNICAST, d.action); TEST_ASSERT_TRUE(d.node == A);
     // LRPROOF from the host side also routes via the pin
     TEST_ASSERT_TRUE(E->from_host(V(LRPROOF), 5).node == A);
-    // LINKREQUEST to an unknown destination: no route, nothing pinned
+    // LINKREQUEST to an unknown destination: sent out to find it, nothing pinned yet
     E->clear();
-    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(LINKREQ), 0).action);
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(V(LINKREQ), 0).action);
     TEST_ASSERT_EQUAL(0, E->link_count(0));
     TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(DATA_LINK), 0).action);
+}
+
+// A destination whose node is not known is looked for, and the answer tells where it lives.
+static void test_k_seek_finds_the_node() {
+    // a link: the request goes out to find the destination, the link proof comes back from B
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(V(LINKREQ), 0).action);
+    TEST_ASSERT_EQUAL(1, E->sought()); TEST_ASSERT_EQUAL(0, E->binding_count(0));
+    TEST_ASSERT_TRUE(E->from_mesh(B, V(LRPROOF), 500));
+    TEST_ASSERT_EQUAL(1, E->found());
+    RnsDecision d = E->from_host(V(DATA_LINK), 600);                  // the link's traffic goes to B
+    TEST_ASSERT_EQUAL(RNS_UNICAST, d.action); TEST_ASSERT_TRUE(d.node == B);
+    d = E->from_host(V(DATA_SINGLE), 700);                             // and so does the destination's
+    TEST_ASSERT_EQUAL(RNS_UNICAST, d.action); TEST_ASSERT_TRUE(d.node == B);
+    TEST_ASSERT_EQUAL(1, E->sought());
+    // a single packet: its delivery proof comes back from A
+    E->clear();
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(V(DATA_SINGLE), 0).action);
+    TEST_ASSERT_TRUE(E->from_mesh(A, V(PROOF_DELIVERY), 900));
+    d = E->from_host(V(DATA_SINGLE), 1000);
+    TEST_ASSERT_EQUAL(RNS_UNICAST, d.action); TEST_ASSERT_TRUE(d.node == A);
+    // a proof nobody was waiting for teaches nothing
+    E->clear();
+    TEST_ASSERT_TRUE(E->from_mesh(A, V(PROOF_DELIVERY), 0));
+    TEST_ASSERT_TRUE(E->from_mesh(A, V(LRPROOF), 0));
+    TEST_ASSERT_EQUAL(0, E->binding_count(0)); TEST_ASSERT_EQUAL(0, E->link_count(0));
+    // nor does an answer that comes after the wait is over
+    E->clear();
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(V(DATA_SINGLE), 0).action);
+    TEST_ASSERT_TRUE(E->from_mesh(A, V(PROOF_DELIVERY), RNS_SEEK_TTL_MS));
+    TEST_ASSERT_EQUAL(0, E->binding_count(RNS_SEEK_TTL_MS));
+    // the host's own destination is never looked for, and traffic on an unknown link is not either
+    E->clear(); E->from_host(V(ANNOUNCE_APP), 0);
+    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(DATA_SINGLE), 1).action);
+    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(LINKREQ), 1).action);
+    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(DATA_LINK), 1).action);
+    // more packets out looking than the table holds: the oldest wait is given up, no overrun
+    E->clear();
+    uint8_t d0[sizeof(DATA_SINGLE)]; memcpy(d0, DATA_SINGLE, sizeof d0);
+    const uint32_t before = E->sought();                               // the counters outlive clear()
+    for (uint8_t i = 0; i < RNS_SEEK_CAP + 3; i++) { d0[sizeof d0 - 1] = i; TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(d0, sizeof d0, i).action); }
+    TEST_ASSERT_EQUAL(before + RNS_SEEK_CAP + 3, E->sought());
 }
 
 static void test_d_linkrequest_from_mesh() {
@@ -199,7 +240,7 @@ static void test_g_plain() {
 static void test_h_ttl_lru_wrap() {
     E->from_mesh(A, V(ANNOUNCE_APP), 1000);
     TEST_ASSERT_EQUAL(RNS_UNICAST, E->from_host(V(DATA_SINGLE), 1000 + RNS_BINDING_TTL_MS - 1).action);
-    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(DATA_SINGLE), 1000 + RNS_BINDING_TTL_MS).action);
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(V(DATA_SINGLE), 1000 + RNS_BINDING_TTL_MS).action);
     // a fresh announce refreshes
     E->clear(); E->from_mesh(A, V(ANNOUNCE_APP), 0); E->from_mesh(A, V(ANNOUNCE_APP), RNS_BINDING_TTL_MS - 1);
     TEST_ASSERT_EQUAL(RNS_UNICAST, E->from_host(V(DATA_SINGLE), RNS_BINDING_TTL_MS + 5).action);
@@ -221,7 +262,7 @@ static void test_h_ttl_lru_wrap() {
     E->from_mesh(A, V(ANNOUNCE_APP), t0);
     TEST_ASSERT_EQUAL(RNS_UNICAST, E->from_host(V(DATA_SINGLE), t0 + 100).action);
     TEST_ASSERT_EQUAL(1, E->binding_count(t0 + 100));
-    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(V(DATA_SINGLE), t0 + RNS_BINDING_TTL_MS + 1).action);
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(V(DATA_SINGLE), t0 + RNS_BINDING_TTL_MS + 1).action);
 }
 
 static void test_h_lru_eviction() {
@@ -241,7 +282,7 @@ static void test_h_lru_eviction() {
     TEST_ASSERT_EQUAL(RNS_BINDINGS_CAP, E->binding_count(300));
     TEST_ASSERT_EQUAL(RNS_UNICAST, E->from_host(d0, sizeof d0, 301).action);         // survived
     d0[2] = 2;
-    TEST_ASSERT_EQUAL(RNS_NO_ROUTE, E->from_host(d0, sizeof d0, 302).action);        // evicted LRU
+    TEST_ASSERT_EQUAL(RNS_SEEK, E->from_host(d0, sizeof d0, 302).action);            // evicted LRU
     // reverse ring: 17th distinct packet evicts the oldest
     E->clear();
     uint8_t dp[sizeof(DATA_SINGLE)]; memcpy(dp, DATA_SINGLE, sizeof dp);
@@ -321,6 +362,7 @@ int main() {
     RUN_TEST(test_b_reverse_route_proof);
     RUN_TEST(test_c_linkrequest_from_host);
     RUN_TEST(test_d_linkrequest_from_mesh);
+    RUN_TEST(test_k_seek_finds_the_node);
     RUN_TEST(test_e_host_announce_local);
     RUN_TEST(test_f_loopback);
     RUN_TEST(test_g_plain);

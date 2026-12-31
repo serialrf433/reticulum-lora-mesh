@@ -107,6 +107,22 @@ const tests = {
     await until('!provConnected'); await click('provConnectUsb'); await until(`kissSaved === true`, 8000); assert.equal(mesh.kiss, false);
     await ev('markReady()'); await until('!provConnected'); assert.equal(mesh.kiss, true, 'Done leaves the node in RNode mode');
   },
+  async 'the release notes are shown, a breaking change in a box of its own'() {
+    await fresh(); await until(`!notes.classList.contains('hide')`);
+    const list = JSON.parse(fs.readFileSync(path.join(ROOT, 'web', 'notes.json'), 'utf8'));
+    assert.ok(list.length > 1 && list.every(n => /^\d+\.\d+\.\d+$/.test(n.v) && n.items.length), 'every entry has a version and at least one line');
+    assert.equal(await text('notesHead'), 'What is new in ' + list[0].v);
+    assert.equal(await ev(`notesNow.children.length`), list[0].items.length);
+    assert.equal(await ev(`notesWarn.classList.contains('hide')`), !list[0].warn);
+    assert.equal(await ev(`notesOld.querySelectorAll('b').length`), list.length - 1);
+    // Text only, and an entry without a warning shows none.
+    const asked = dialogs.length;
+    await ev(`showNotes([{ v: '9.9.9', items: ['<img src=x onerror=alert(1)>'] }, { v: '9.9.8', warn: 'careful', items: ['x'] }])`);
+    assert.equal(await ev(`notesWarn.classList.contains('hide')`), true);
+    assert.equal(await ev(`notesNow.querySelector('img')`), null);
+    assert.equal(await ev(`notesOld.querySelector('p').textContent`), 'careful');
+    assert.equal(dialogs.length, asked);
+  },
   async 'a downloaded UF2 has the release in its name'() {
     await fresh();
     const saved = v => ev(`(async () => { const f = window.fetch, c = HTMLAnchorElement.prototype.click; let n;
@@ -128,7 +144,12 @@ const tests = {
     await click('role_companion'); await until(`provMsg.className === 'ok' && provMsg.textContent.includes('Set up as a companion') && provMsg.textContent.includes('over USB')`, 9000);
     assert.deepEqual([mesh.kissSaved, mesh.sleep], [true, false]);
     await click('role_repeater'); await until(`provMsg.textContent.includes('Set up as a repeater')`, 9000); assert.deepEqual([mesh.kissSaved, mesh.sleep], [false, true]);
+    // a board with its own messenger has no role to set
+    await ev('provDisconnect()'); mesh.board = 'lilygo-tdeck-esp32s3'; await click('provConnectUsb'); await until(`role_txt.textContent.includes('its own messenger')`, 8000);
+    assert.equal(await ev(`roles.classList.contains('hide') && role_hint.classList.contains('hide')`), true);
+    mesh.board = '';
     await ev('provDisconnect()'); mesh.hasBle = true; await click('provConnectUsb'); await until(`advstate.textContent === 'BLE: off' && !enable.disabled`, 8000);   // another board
+    assert.equal(await ev(`roles.classList.contains('hide')`), false, 'the roles are back for another board');
   },
   async 'every set-up action says when it failed'() {
     await fresh(); await click('mode-flash'); await ev('setStep(3)'); const bad = s => until(`provMsg.className === 'bad' && provMsg.textContent.includes(${JSON.stringify(s)})`, 9000);
@@ -176,6 +197,8 @@ const tests = {
     await until(`document.querySelector('.rem_who').textContent.startsWith('Hill Top')`);
     await ev(`rem_cut.value = 3300; rem_res.value = 3600; rem_lb_set.click()`); await logHas('low-battery cut-off');
     assert.equal(last().key, 6); assert.deepEqual([last().val.readUInt16LE(0), last().val.readUInt16LE(2)], [3300, 3600]);
+    await ev(`rem_batt.value = 365; rem_batt_cal.click()`); await logHas('2.5 to 4.5 V');
+    await ev(`rem_batt.value = 3.65; rem_batt_cal.click()`); await logHas('battery calibration'); assert.deepEqual([last().key, last().val.readUInt16LE(0)], [11, 3650]);
     await ev(`rem_beacon.value = 60; rem_beacon_set.click()`); await logHas('beacon interval'); assert.deepEqual([last().key, last().val.readUInt16LE(0)], [3, 60]);
     await click('rem_sleep_on'); await logHas('applied: sleep'); assert.deepEqual([last().key, last().val[0]], [5, 1]);
     await ev(`rem_pwr.value = -9; rem_pwr_set.click()`); await logHas('power -9 dBm');        // provisional, then confirmed by the page
@@ -197,6 +220,47 @@ const tests = {
     assert.deepEqual([n.applied.at(-1).key, n.applied.at(-1).val.subarray(0, 5).toString('hex')], [10, '8085869400']);
     await click('rem_read'); await until('!remReading && !!remNodes.get(rem_target.value).read', 20000); assert.match(await text('rem_info'), /LocationG22RD5/);
     await click('rem_loc_off'); for (let i = 0; i < 40 && n.cell; i++) await sleep(50); assert.equal(n.cell, '');
+  },
+  async 'relay, transmit limit and receive gain: on the set-up page'() {
+    await fresh(); await click('mode-flash'); await click('provConnectUsb');
+    await until(`relay_val.textContent === 'on' && rxb_val.textContent === 'on'`, 9000); assert.equal(await text('duty_val'), 'none');
+    await click('relay_off'); await until(`relay_val.textContent === 'off'`); assert.equal(mesh.relay, false);
+    await until(`provMsg.textContent.includes('passes on nothing for others')`);
+    await ev(`duty_in.value = 25; duty_set.click()`); await until(`duty_val.textContent === '25 % of the time'`); assert.equal(mesh.duty, 25);
+    await ev(`duty_in.value = 0; duty_set.click()`); await until(`provMsg.textContent.includes('1 to 100')`); assert.equal(mesh.duty, 25);
+    await click('rxb_off'); await until(`rxb_val.textContent === 'off'`); assert.equal(mesh.rxboost, false);
+    await click('rxb_def'); await until(`rxb_val.textContent === 'on'`);
+    assert.deepEqual(mesh.lines.filter(l => /^(relay|duty|rxboost) /.test(l)), ['relay off', 'duty 25', 'rxboost off', 'rxboost default']);
+    // firmware before 0.26.0 does not know the commands: the page says so, and shows no value
+    await ev('provDisconnect()'); await until('!provConnected'); mesh.old = true; await click('provConnectUsb');
+    await until(`provName.textContent === 'Bench Node'`); await sleep(5200); assert.equal(await text('relay_val'), '—');
+    await click('relay_on'); await until(`provMsg.textContent.includes('does not have it yet')`);
+    // a radio chip without the boost
+    await ev('provDisconnect()'); await until('!provConnected'); mesh.old = false; mesh.noBoost = true; await click('provConnectUsb');
+    await until(`rxb_val.textContent === 'this radio has none'`, 9000);
+  },
+  async 'relay, transmit limit, receive gain and save power: sent signed to a remote node'() {
+    await fresh(); mesh.nodes[SOLAR].more = ' relay=0 rxboost=1 duty=25'; await connect(); await pick(SOLAR); const n = mesh.nodes[SOLAR], last = () => n.applied.at(-1);
+    await until(`remNodes.get('${SOLAR}').set && remNodes.get('${SOLAR}').set.duty === 25`); assert.equal(await ev('rem_duty.value'), '25');
+    assert.match(await text('rem_info'), /Relay\s*off/); assert.match(await text('rem_info'), /Transmit limit\s*25 % of the time/); assert.match(await text('rem_info'), /Receive gain boost\s*on/);
+    await click('rem_relay_on'); await logHas('applied: relay'); assert.deepEqual([last().key, last().val[0], last().val[1]], [13, 1, 0]);
+    await ev(`rem_duty.value = 50; rem_duty_set.click()`); await logHas('applied: transmit limit'); assert.deepEqual([last().key, last().val[0]], [15, 50]);
+    await click('rem_rxb_def'); await logHas('applied: receive gain boost'); assert.deepEqual([last().key, last().val[0]], [14, 2]);
+    await ev(`rem_pwr.value = -9; rem_pwr_save.click()`); await logHas('applied: save power'); assert.deepEqual([last().key, last().val.readInt8(0), last().val[1]], [12, -9, 0]);
+    const sent = mesh.lines.filter(l => l.startsWith('ctrlsend')).length;
+    await ev(`rem_duty.value = 101; rem_duty_set.click()`); await logHas('1 to 100 %'); assert.equal(mesh.lines.filter(l => l.startsWith('ctrlsend')).length, sent);
+    // a node on older firmware: the details say it does not report them
+    await fresh(); await connect(); await pick(SOLAR);
+    await until(`rem_info.textContent.includes('firmware before v0.26.0')`);
+  },
+  async 'a node is erased only after a question, and older firmware says it cannot'() {
+    await fresh(); await click('mode-flash'); await click('provConnectUsb'); await until(`provName.textContent === 'Bench Node'`);
+    await ev('window.confirm = () => false'); await click('eraseNode'); await sleep(300);
+    assert.ok(!mesh.lines.includes('erase all'), 'not without a yes');
+    await ev('window.confirm = () => true'); await click('eraseNode'); await until(`provMsg.textContent.includes('restarts as a new node')`);
+    assert.ok(mesh.erased); await until('!provConnected', 4000);
+    mesh.old = true; await click('provConnectUsb'); await until('provConnected'); await sleep(600); await click('eraseNode');
+    await until(`provMsg.textContent.includes('does not have it yet')`);
   },
   async 'bad values are refused before anything is sent'() {
     await fresh(); await connect(); await pick(SOLAR); const sent = () => mesh.lines.filter(l => l.startsWith('ctrlsend')).length;

@@ -9,7 +9,7 @@
 'use strict';
 const CTRL_DOMAIN = new TextEncoder().encode('AGN-CTRL-1');
 const FWX_CHUNK = 192, FWX_STATE = ['idle','erasing','receiving','staged','bad hash'];
-const SET_NAMES = {1:'restart',2:'name',3:'beacon interval',5:'sleep',6:'low-battery cut-off',7:'controller key',8:'firmware manifest',9:'firmware install',10:'location'};
+const SET_NAMES = {1:'restart',2:'name',3:'beacon interval',5:'sleep',6:'low-battery cut-off',7:'controller key',8:'firmware manifest',9:'firmware install',10:'location',11:'battery calibration',12:'save power',13:'relay',14:'receive gain boost',15:'transmit limit'};
 const hexOf = b => [...b].map(x=>x.toString(16).padStart(2,'0')).join('');
 
 function rlog(m){ const el=$('remLog'); el.textContent=(el.textContent+m+'\n').split('\n').slice(-300).join('\n'); el.scrollTop=el.scrollHeight; }
@@ -87,6 +87,10 @@ function remoteLine(t) {
     // since firmware 0.19.0-6: the settings a status reply does not otherwise show
     n = remNode(m[1]); const lb = m[2] === 'off' ? null : m[2].split('/').map(Number);
     n.set = { lb, beacon: m[3] === 'auto' ? 0 : +m[3], sleep: m[4] === '1' };
+    // since firmware 0.26.0: relay, transmit limit, receive gain boost (none on a radio chip without it)
+    const more = k => { const x = t.match(new RegExp(' ' + k + '=(\\d+)')); return x ? +x[1] : null; };
+    n.set.relay = more('relay'); n.set.duty = more('duty'); n.set.rxboost = more('rxboost');
+    if (m[1] === $('rem_target').value.trim().toUpperCase() && n.set.duty) $('rem_duty').value = n.set.duty;
     if (m[5]) { n.board = m[5]; if (m[1] === $('rem_target').value.trim().toUpperCase()) remBoard(n); }
     if (m[1] === $('rem_target').value.trim().toUpperCase() && lb) lbFill($('rem_cut'), $('rem_res'), lb[0], lb[1]);
   } else if ((m = t.match(/^\[status\] ([0-9A-F]{32}) (.*)$/))) {
@@ -130,7 +134,10 @@ function remInfo() {
     ['TX power', n.pwr + ' dBm'], ['Spreading factor', 'SF' + n.sf], ['Bluetooth', n.ble ? 'on' : 'off'], ['Role', n.role], ['Location', n.cell],
     ...(n.board ? [['Board', remBoardName(n.board)]] : []),
     ...(n.set ? [['Low-battery cut-off', n.set.lb ? n.set.lb[0] + ' mV, resume ' + n.set.lb[1] + ' mV' : 'off'],
-                 ['Beacon interval', n.set.beacon ? n.set.beacon + ' s' : 'automatic'], ['Sleep', n.set.sleep ? 'on' : 'off']]
+                 ['Beacon interval', n.set.beacon ? n.set.beacon + ' s' : 'automatic'], ['Sleep', n.set.sleep ? 'on' : 'off'],
+                 ...(n.set.duty == null ? [['Relay, transmit limit, receive gain', 'not reported (firmware before v0.26.0)']]
+                   : [['Relay', n.set.relay ? 'on' : 'off'], ['Transmit limit', n.set.duty >= 100 ? 'none' : n.set.duty + ' % of the time'],
+                      ['Receive gain boost', n.set.rxboost == null ? 'this radio has none' : n.set.rxboost ? 'on' : 'off']])]
               : [['Other settings', 'not reported (firmware before v0.20.0)']]),
     ['Distance', n.hops > 1 ? n.hops + ' hops' : !n.hops ? 'unknown' : 'direct' + (n.rssi !== undefined ? ', heard at ' + n.rssi + ' dBm' : '')],
     ['Read at', new Date(n.read).toLocaleTimeString()]];
@@ -237,6 +244,11 @@ $('rem_lb_set').onclick = () => { const t = remTarget(); if (!t) return;
   if (cut < 2800 || cut > 4000 || (res !== 0 && res < cut + 150)) { rlog('✗ cut-off: 2800 to 4000 mV; resume empty or at least cut-off + 150 mV'); return; }
   ctrlSet(t, 6, valU16(cut, res)); };
 lbPair($('rem_cut'), $('rem_res'));
+$('rem_batt_cal').onclick = () => { const t = remTarget(); if (!t) return;
+  let mv = +$('rem_batt').value; if (mv > 0 && mv < 10) mv *= 1000;      // volts, or mV
+  mv = Math.round(mv);
+  if (!(mv >= 2500 && mv <= 4500)) { rlog('✗ battery: what the meter shows, 2.5 to 4.5 V'); return; }
+  ctrlSet(t, 11, valU16(mv)); };
 $('rem_lb_off').onclick = () => { const t = remTarget(); if (t) ctrlSet(t, 6, valU16(0, 0)); };
 $('rem_loc_set').onclick = () => { const t = remTarget(); if (!t) return; const c = locCell($('rem_loc').value);
   if (!c) { rlog('✗ location: ' + LOC_BAD); return; }
@@ -245,6 +257,16 @@ $('rem_loc_off').onclick = () => { const t = remTarget(); if (t) ctrlSet(t, 10, 
 $('rem_pwr').oninput = () => { $('rem_pwr_val').textContent = $('rem_pwr').value; };
 $('rem_pwr_set').onclick = () => { const t = remTarget(); if (!t) return;
   const p = +$('rem_pwr').value; remPending.set(t, p); ctrlCmd(t, 1, p); };
+$('rem_pwr_save').onclick = () => { const t = remTarget(); if (!t) return;
+  const v = new Uint8Array(32); v[0] = +$('rem_pwr').value & 0xFF; ctrlSet(t, 12, v); };   // refused unless the node runs at this power
+$('rem_relay_on').onclick  = () => { const t = remTarget(); if (t) ctrlSet(t, 13, valU16(1)); };
+$('rem_relay_off').onclick = () => { const t = remTarget(); if (t) ctrlSet(t, 13, valU16(0)); };
+$('rem_duty_set').onclick = () => { const t = remTarget(); if (!t) return;
+  const d = +$('rem_duty').value;
+  if (!(Number.isInteger(d) && d >= 1 && d <= 100)) { rlog('✗ transmit limit: 1 to 100 %'); return; }
+  ctrlSet(t, 15, valU16(d)); };
+for (const [id, how] of [['rem_rxb_off', 0], ['rem_rxb_on', 1], ['rem_rxb_def', 2]])
+  $(id).onclick = () => { const t = remTarget(); if (t) ctrlSet(t, 14, valU16(how)); };
 $('rem_reboot').onclick = () => { const t = remTarget(); if (!t) return;
   if (confirm('Restart ' + remLabel(t) + '? It is off the air for a few seconds.')) ctrlSet(t, 1, new Uint8Array(32)); };
 

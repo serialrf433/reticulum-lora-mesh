@@ -42,6 +42,7 @@ enum PacketType : uint8_t {
     PKT_LOC     = 4,  // distributed locator directory (REGISTER flood / QUERY flood / REPLY unicast)
     PKT_TELEM   = 5,  // sparse telemetry (BATT flood / STATUS query flood / STATUS reply unicast)
     PKT_FW      = 6,  // firmware image transfer between nodes (lib/mesh/fwxfer.h), routed unicast
+    PKT_PING    = 7,  // ask a node to answer; each hop adds itself, out and back (lib/mesh/ping.h)
 };
 
 // NetHeader.flags bits.
@@ -53,6 +54,7 @@ enum NetFlags : uint8_t {
 enum LinkFlags : uint8_t {
     LINK_FLAG_ACK_REQ = 1 << 0,  // this hop wants a link-layer ACK
     LINK_FLAG_IS_ACK  = 1 << 1,  // this frame *is* a link-layer ACK
+    LINK_FLAG_BLIND   = 1 << 2,  // sent to everyone in reach, unconfirmed, for a hop that works one way (lib/mesh/blind.h)
 };
 
 #if defined(__GNUC__)

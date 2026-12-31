@@ -20,14 +20,15 @@ static Announce make_sample() {
     a.reports[0] = {nid_from_u32(0xAAAAAAAAu), 0.80f, 3};
     a.reports[1] = {nid_from_u32(0xBBBBBBBBu), 0.20f, 7};
     a.n_reports = 2;
-    a.routes[0] = {nid_from_u32(0xAAAAAAAAu), nid_from_u32(0xAAAAAAAAu), 1.5f, 1};
-    a.routes[1] = {nid_from_u32(0xCCCCCCCCu), nid_from_u32(0xBBBBBBBBu), 3.25f, 2};
+    a.routes[0] = {nid_from_u32(0xAAAAAAAAu), 1.5f, 1, 5};
+    a.routes[1] = {nid_from_u32(0xCCCCCCCCu), 3.25f, 2, 0x1234};
     a.n_routes = 2;
+    a.seq = 0xFFF0;
     return a;
 }
 
-// The full header this firmware emits: counts + the always-present caps field.
-static constexpr uint16_t HDR = ANNOUNCE_HDR_BYTES + ANNOUNCE_CAPS_BYTES;
+// The full header this firmware emits: counts, the always-present caps field, the sender's count.
+static constexpr uint16_t HDR = ANNOUNCE_HDR_BYTES + ANNOUNCE_CAPS_BYTES + ANNOUNCE_SEQ_BYTES;
 
 // Round-trip: fields survive serialise -> deserialise within quantisation error.
 static void test_roundtrip() {
@@ -50,7 +51,10 @@ static void test_roundtrip() {
     TEST_ASSERT_EQUAL_UINT8(7, b.reports[1].alias);
 
     TEST_ASSERT_TRUE(b.routes[1].dst == nid_from_u32(0xCCCCCCCCu));
-    TEST_ASSERT_TRUE(b.routes[1].next_hop == nid_from_u32(0xBBBBBBBBu));
+    TEST_ASSERT_EQUAL_HEX16(0x1234, b.routes[1].seq);           // the destination's count
+    TEST_ASSERT_EQUAL_HEX16(5, b.routes[0].seq);
+    TEST_ASSERT_EQUAL_HEX16(0xFFF0, b.seq);                     // the sender's own
+    TEST_ASSERT_TRUE(b.has_seq);
     TEST_ASSERT_FLOAT_WITHIN(0.07f, 3.25f, b.routes[1].cost);  // 1/16 quantisation
     TEST_ASSERT_EQUAL_UINT8(2, b.routes[1].hops);
 }
@@ -87,6 +91,23 @@ static void test_malformed_counts_rejected() {
     uint8_t buf[4] = {0xFF, 0xFF, 0x00, 0x00};  // claims 255 reports + 255 routes
     Announce b;
     TEST_ASSERT_FALSE(announce_deserialize(buf, sizeof(buf), b));
+}
+
+// An announce in the format before sequence numbers (no HAS_SEQ bit) is refused whole: its
+// routes carry no counts, and read as the new layout they would be nonsense.
+static void test_format_without_counts_is_refused() {
+    Announce a = make_sample();
+    uint8_t buf[256];
+    uint16_t n = announce_serialize(a, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_HEX8(0x80 | 2, buf[1]);
+    buf[1] &= 0x7F;
+    Announce b;
+    TEST_ASSERT_FALSE(announce_deserialize(buf, n, b));
+    TEST_ASSERT_FALSE(b.has_seq);
+    // What firmware before 0.27 does with ours: it takes the byte as a route count, far above
+    // its table, and refuses too.
+    buf[1] |= 0x80;
+    TEST_ASSERT_GREATER_THAN_UINT8(MAX_ROUTES, buf[1]);
 }
 
 // A too-small output buffer drops what doesn't fit instead of overflowing: the
@@ -155,8 +176,7 @@ static void test_signed_announce_tamper_rejected() {
 // HAS_CAPS bit CLEAR. This is what a node running the older firmware transmits.
 static uint16_t make_legacy_announce(uint8_t* buf, uint16_t cap) {
     // One report + one route, no caps field.
-    const uint16_t need = ANNOUNCE_HDR_BYTES
-                        + ANNOUNCE_REPORT_BYTES + ANNOUNCE_ROUTE_BYTES;
+    const uint16_t need = ANNOUNCE_HDR_BYTES + ANNOUNCE_REPORT_BYTES + 35;   // the old route entry
     if (cap < need) return 0;
     uint16_t o = 0;
     buf[o++] = 1;   // n_reports = 1, HAS_CAPS clear
@@ -173,29 +193,17 @@ static uint16_t make_legacy_announce(uint8_t* buf, uint16_t cap) {
     return o;
 }
 
-// A capability-aware node decodes a legacy (no-caps) announce fine, reading
-// caps as 0 — so a new node still learns routing from an old neighbour.
-static void test_new_decodes_legacy_as_caps0() {
+// The oldest format (no caps field, routes with a next hop and no counts) is refused like
+// every announce from before sequence numbers: it has no HAS_SEQ bit.
+static void test_oldest_format_is_refused() {
     uint8_t buf[128];
     uint16_t n = make_legacy_announce(buf, sizeof(buf));
     TEST_ASSERT_TRUE(n > 0);
 
     Announce b;
-    TEST_ASSERT_TRUE(announce_deserialize(buf, n, b));
-    TEST_ASSERT_EQUAL_UINT8(1, b.n_reports);
-    TEST_ASSERT_EQUAL_UINT8(1, b.n_routes);
-    TEST_ASSERT_EQUAL_HEX16(0, b.caps);              // absent field defaults to none
-    TEST_ASSERT_FALSE(b.has_caps);                   // and we noted the field was absent
-    TEST_ASSERT_TRUE(b.reports[0].id == nid_from_u32(0xAAAAAAAAu));
-    TEST_ASSERT_TRUE(b.routes[0].dst == nid_from_u32(0xCCCCCCCCu));
-
-    // Re-serializing a legacy-decoded announce must reproduce the legacy bytes
-    // exactly (no caps field re-inserted) — a faithful round-trip.
-    uint8_t re[128];
-    uint16_t rn = announce_serialize(b, re, sizeof(re));
-    TEST_ASSERT_EQUAL_UINT16(n, rn);
-    TEST_ASSERT_EQUAL_MEMORY(buf, re, n);
-    TEST_ASSERT_EQUAL_UINT16(n, announce_body_len(b));   // body_len matches the legacy length
+    TEST_ASSERT_FALSE(announce_deserialize(buf, n, b));
+    TEST_ASSERT_EQUAL_UINT8(0, b.n_reports);
+    TEST_ASSERT_EQUAL_UINT8(0, b.n_routes);
 }
 
 // A legacy decoder (no HAS_CAPS knowledge) rejects a caps announce cleanly
@@ -241,10 +249,11 @@ int main(int, char**) {
     RUN_TEST(test_empty);
     RUN_TEST(test_truncated_rejected);
     RUN_TEST(test_malformed_counts_rejected);
+    RUN_TEST(test_format_without_counts_is_refused);
     RUN_TEST(test_output_truncation_is_graceful);
     RUN_TEST(test_signed_announce_roundtrip);
     RUN_TEST(test_signed_announce_tamper_rejected);
-    RUN_TEST(test_new_decodes_legacy_as_caps0);
+    RUN_TEST(test_oldest_format_is_refused);
     RUN_TEST(test_legacy_rejects_caps_announce);
     RUN_TEST(test_unknown_caps_bits_ignored);
     return UNITY_END();

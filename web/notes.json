@@ -1,0 +1,44 @@
+[
+  {
+    "v": "0.27.0",
+    "date": "2026-12-31",
+    "warn": "Breaking change: nodes on 0.27.0 and nodes on older firmware do not route for each other. Update every node of your mesh. If you update nodes over LoRa, start with the farthest and finish with the one next to you.",
+    "items": [
+      "Routes to a node that was switched off no longer go round the mesh for minutes, a hop longer each time. Every route now carries a count from its destination, so a node can tell new information from its own old route coming back.",
+      "A node that moves is found again as fast as before, or faster.",
+      "A beacon carries three routes instead of two.",
+      "The routes in `info` end with `seq=`."
+    ]
+  },
+  {
+    "v": "0.26.3",
+    "date": "2026-12-30",
+    "items": [
+      "A node whose transmissions keep failing goes quiet (1 minute, then 2, 4, 8, 16) instead of covering the channel for everybody."
+    ]
+  },
+  {
+    "v": "0.26.2",
+    "date": "2026-12-30",
+    "items": [
+      "Erase this node: wipes settings, node id and pairings (console `erase all`, and a button on this page).",
+      "Bluetooth that was switched on stays on after a restart.",
+      "When the radio is set up again, the console says why."
+    ]
+  },
+  {
+    "v": "0.26.1",
+    "date": "2026-12-30",
+    "items": [
+      "A companion no longer relays unless you switch it on (`relay on`). Repeaters relay as before."
+    ]
+  },
+  {
+    "v": "0.26.0",
+    "date": "2026-12-30",
+    "items": [
+      "New settings: relay on/off, receive gain, transmit limit (duty cycle).",
+      "The noise reading is a median over many samples and no longer jumps."
+    ]
+  }
+]

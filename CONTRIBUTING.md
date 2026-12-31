@@ -1,7 +1,7 @@
 # Contributing
 
 The goal of this project is Reticulum over LoRa. It is a one-person project, built for my own
-mesh first and shared under the MIT license so others can use, fork and build on it.
+mesh first and shared under the AGPL-3.0 so others can use, fork and build on it.
 
 ## What helps most
 
@@ -54,7 +54,8 @@ that don't show up at compile time. So the rule is simple:
   FEM/RF-switch, sleep) so the gaps are on the record. The
   [pull request template](.github/PULL_REQUEST_TEMPLATE.md) walks through this.
 - **What a board PR contains:** a variant under `variants/` + an `include/board_config.h`
-  block + a `platformio.ini` env. The radio HAL is the only chip-specific seam — keep the
+  block + a `platformio.ini` env + a line in `test_radio/test.cpp` with the radio set-up that
+  MeshCore or Meshtastic uses for it. The radio HAL is the only chip-specific seam — keep the
   change confined to that seam and the board glue.
 
 ## Board names
@@ -68,7 +69,11 @@ The name is used unchanged for the PlatformIO env, the files in `boards/` and `v
 board lists of the web flasher and the controller, the size budget, and the list in
 `lib/mesh/board_id.h` (add yours at the end: its number goes over the air). In C++ it becomes
 `AGN_BOARD_HELTEC_V4_ESP32S3`. Firmware files are called `<name>`, and on the release page
-they end in the version: `heltec-v4-esp32s3-v0.19.0.bin` (`scripts/release_files.sh`).
+they end in the version: `heltec-v4-esp32s3-full-v0.25.0.bin` (`scripts/release_files.sh`). An ESP32
+board has that one file there; its parts are only on the web flasher's page.
+
+`python3 scripts/check_boards.py` lists every place a board is missing from. Run it after
+adding one; the CI runs it too.
 
 The name people see in a list starts with the manufacturer too, as its own word: `Seeed XIAO
 ESP32-S3`, `RAK WisBlock 4631`. Lists are sorted by that name, and no board is preselected.
@@ -82,8 +87,9 @@ core; if you think it does, open a bug first so we can keep the seam clean.
 ## Run the tests before you push
 
 - `pio test -e native` — the portable routing/codec/ARQ/SAR core.
+- `bash test_radio/run.sh` — the radio set-up of every board, against a simulated radio.
 - `cd controller && go test ./...` — the Go control plane.
 - CI runs the build matrix in [`.github/workflows/build.yml`](.github/workflows/build.yml).
 
 No formal CLA. By contributing, you agree your contributions are licensed under the
-repository's [MIT License](LICENSE). Be kind; assume good faith.
+repository's [AGPL-3.0-only license](LICENSE). Be kind; assume good faith.

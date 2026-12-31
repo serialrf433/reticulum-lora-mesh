@@ -2,6 +2,7 @@
 #include "board_config.h"
 #include <SPI.h>
 #include <math.h>   // lroundf
+#include <stdio.h>  // snprintf
 
 // SX1262 max single-frame size. Stack buffer in poll() is sized to this.
 static const uint16_t RADIO_MAX_FRAME = 255;
@@ -17,9 +18,8 @@ static Module* make_lora_module() {
 // ---- Board power rails: VEXT + front-end module (Heltec V4) -----------------
 // On most boards these are no-ops. The Heltec V4 gates the LoRa antenna boost on
 // an active-low VEXT line, and feeds the SX1262 through an external PA/LNA (FEM)
-// that must be powered and switched between full-PA (TX) and bypass/LNA (RX).
-// *** The FEM control is board-revision-specific — verify on first flash (see the
-// note in board_config.h). ***
+// that must be powered and switched between full-PA (TX) and LNA (RX). Two front ends exist,
+// told apart at start-up (see the note in board_config.h).
 #if defined(LORA_VEXT_EN)
 static inline void board_vext_power_up() {
     pinMode(LORA_VEXT_EN, OUTPUT);
@@ -30,20 +30,27 @@ static inline void board_vext_power_up() {}
 #endif
 
 #if defined(LORA_FEM_EN)
+static uint8_t     fem_tx_pin = LORA_FEM_TX_EN;
+static const char* fem_type   = "GC1109";
 static inline void fem_power_up() {
-#  if defined(LORA_FEM_POWER)
     pinMode(LORA_FEM_POWER, OUTPUT);
     digitalWrite(LORA_FEM_POWER, HIGH);   // power the FEM LDO
-#  endif
+    delay(1);
+    // Left alone, the enable line is pulled up inside the KCT8103L and down inside the GC1109.
+    pinMode(LORA_FEM_EN, INPUT);
+    delay(1);
+    if (digitalRead(LORA_FEM_EN) == HIGH) { fem_tx_pin = LORA_FEM_KCT_CTX; fem_type = "KCT8103L"; }
     pinMode(LORA_FEM_EN, OUTPUT);
     digitalWrite(LORA_FEM_EN, HIGH);      // chip-enable (CSD)
-    pinMode(LORA_FEM_TX_EN, OUTPUT);
-    digitalWrite(LORA_FEM_TX_EN, LOW);    // idle in RX/bypass
+    pinMode(fem_tx_pin, OUTPUT);
+    digitalWrite(fem_tx_pin, LOW);        // idle in RX
 }
-static inline void fem_set_tx(bool tx) { digitalWrite(LORA_FEM_TX_EN, tx ? HIGH : LOW); }
+static inline void fem_set_tx(bool tx) { digitalWrite(fem_tx_pin, tx ? HIGH : LOW); }
+const char* RadioHal::amplifier() const { return fem_type; }
 #else
 static inline void fem_power_up() {}
 static inline void fem_set_tx(bool) {}
+const char* RadioHal::amplifier() const { return nullptr; }
 #endif
 
 // The compile-time network defaults (board_config.h §"Network-wide PHY").
@@ -98,6 +105,29 @@ void AGN_ISR_ATTR RadioHal::isr() {
     dio1_flag_ = true;
 }
 
+#ifdef AGN_SD_CS
+// A memory card on the radio's SPI wires. Fresh from power-up it is in its native mode: it
+// reads the clock and data lines all the time, its select line means nothing, and when 48
+// bits in a row happen to form a command with a valid check value it answers on the data
+// line the radio is reading. (Found on a T-Deck: one firmware chunk in 1800 held such a
+// run, and the byte after it reached the radio's buffer changed, checksum and all.)
+// "Go idle" with the select line low switches the card to SPI rules for as long as it has
+// power; from then on it ignores the wires while its select line is high. Without a card
+// this does nothing. Repeated now and then (poll) for a card put in later.
+static void sd_card_off_bus() {
+    static const uint8_t go_idle[] = { 0x40, 0x00, 0x00, 0x00, 0x00, 0x95 };
+    pinMode(AGN_SD_CS, OUTPUT); digitalWrite(AGN_SD_CS, HIGH);
+    SPI.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+    for (uint8_t i = 0; i < 10; i++) SPI.transfer(0xFF);         // 80 clocks: lets it finish whatever it thought it saw
+    digitalWrite(AGN_SD_CS, LOW);
+    for (uint8_t b : go_idle) SPI.transfer(b);
+    for (uint8_t i = 0; i < 10; i++) if (SPI.transfer(0xFF) != 0xFF) break;   // its answer, if a card is there
+    digitalWrite(AGN_SD_CS, HIGH);
+    SPI.transfer(0xFF);                                           // and it lets go of the data line
+    SPI.endTransaction();
+}
+#endif
+
 int16_t RadioHal::begin(RadioRxCallback on_rx, const RadioCfg& cfg) {
     instance_ = this;
     on_rx_    = on_rx;
@@ -125,6 +155,11 @@ int16_t RadioHal::begin(RadioRxCallback on_rx, const RadioCfg& cfg) {
 #else
     SPI.setPins(LORA_SPI_MISO, LORA_SPI_SCK, LORA_SPI_MOSI);
     SPI.begin();
+#endif
+
+#ifdef AGN_SD_CS
+    pinMode(LORA_SPI_NSS, OUTPUT); digitalWrite(LORA_SPI_NSS, HIGH);   // the radio must not take these bytes
+    sd_card_off_bus();
 #endif
 
     int16_t st = configure();
@@ -168,24 +203,34 @@ int16_t RadioHal::configure() {
 #endif
     if (st != RADIOLIB_ERR_NONE) return st;
 
+#if !defined(AGN_RADIO_LR1110) && !defined(AGN_RADIO_SX1276)
+    st = radio_.setCurrentLimit(LORA_CURRENT_LIMIT_MA);   // begin() leaves 60 mA
+    if (st != RADIOLIB_ERR_NONE) return st;
+    (void)radio_.setRxBoostedGainMode(rx_boost_);         // a little more sensitive, for about 1 mA; as MeshCore does
+#endif
+
     // CRC on, explicit header (RadioLib default) — matches the LongFast preset (§3).
     st = radio_.setCRC(true);
     if (st != RADIOLIB_ERR_NONE) return st;
 
 #if defined(AGN_RADIO_LR1110)
-    // LR1110 (T1000-E): the RX/TX path is switched internally by the radio. Tell
-    // RadioLib that no external GPIOs drive the switch (matches Meshtastic's
-    // tracker-t1000-e config), then enable the boosted-RX LNA gain. Both are
-    // non-fatal — a setup hiccup must not block the radio coming up.
+    // LR1110 (T1000-E): the radio drives the board's antenna switch with its DIO5-8. The table is
+    // the one MeshCore and Meshtastic have for this board. Then the boosted receive gain. Neither
+    // is fatal: a setup hiccup must not block the radio coming up.
     static const uint32_t rfsw_pins[] = {
-        RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC };
+        RADIOLIB_LR11X0_DIO5, RADIOLIB_LR11X0_DIO6, RADIOLIB_LR11X0_DIO7, RADIOLIB_LR11X0_DIO8, RADIOLIB_NC };
     static const Module::RfSwitchMode_t rfsw_table[] = {
-        { LR11x0::MODE_STBY,  {} }, { LR11x0::MODE_RX,    {} },
-        { LR11x0::MODE_TX,    {} }, { LR11x0::MODE_TX_HP, {} },
-        { LR11x0::MODE_TX_HF, {} }, { LR11x0::MODE_GNSS,  {} },
-        { LR11x0::MODE_WIFI,  {} }, END_OF_MODE_TABLE };
+        //                      DIO5  DIO6  DIO7  DIO8
+        { LR11x0::MODE_STBY,  { LOW,  LOW,  LOW,  LOW  } },
+        { LR11x0::MODE_RX,    { HIGH, LOW,  LOW,  HIGH } },
+        { LR11x0::MODE_TX,    { HIGH, HIGH, LOW,  HIGH } },
+        { LR11x0::MODE_TX_HP, { LOW,  HIGH, LOW,  HIGH } },
+        { LR11x0::MODE_TX_HF, { LOW,  LOW,  LOW,  LOW  } },
+        { LR11x0::MODE_GNSS,  { LOW,  LOW,  HIGH, LOW  } },
+        { LR11x0::MODE_WIFI,  { LOW,  LOW,  LOW,  LOW  } },
+        END_OF_MODE_TABLE };
     radio_.setRfSwitchTable(rfsw_pins, rfsw_table);
-    (void)radio_.setRxBoostedGainMode(true);
+    (void)radio_.setRxBoostedGainMode(rx_boost_);
 #elif defined(LORA_TXEN)
     // A TX-enable line drives the antenna switch, not DIO2 (WHY2025 badge, as MeshCore has it).
     radio_.setRfSwitchPins(RADIOLIB_NC, LORA_TXEN);
@@ -227,6 +272,12 @@ void RadioHal::recover() {
     uint32_t now = millis();
     if (recover_failed_ && (int32_t)(now - recover_next_ms_) < 0) return;
     recover_count_++;
+    if (state_ == TX) tx_guard_.failed(now);     // a transmission that did not end
+    // Before the chip is set up again: what it was doing, for how long, and what its lines say.
+    snprintf(why_, sizeof(why_), "%s %s after %lu of %lu ms err=%d dio1=%d busy=%d irq=0x%lX",
+             refused_ ? "refused" : "silent", state_ == TX ? "tx" : state_ == CAD ? "scan" : "rx",
+             (unsigned long)(now - op_start_ms_), (unsigned long)op_limit_ms_, (int)last_err_,
+             (int)digitalRead(LORA_DIO1), (int)digitalRead(LORA_BUSY), (unsigned long)radio_.getIrqFlags());
 #if defined(LORA_POWER_EN)
     // The supply is ours to switch: start from a chip that has really been off.
     digitalWrite(LORA_POWER_EN, LOW);  delay(20);
@@ -237,6 +288,16 @@ void RadioHal::recover() {
     if (configure() == RADIOLIB_ERR_NONE) arm_rx(); else refused_ = true;
     if (refused_) { if (recover_failed_ < 255) recover_failed_++; recover_next_ms_ = millis() + 5000; }
     else          { recover_failed_ = 0; next_cad_ms_ = millis() + (uint32_t)random(0, 50); }
+}
+
+void RadioHal::agc_reset() {
+    if (busy() || dio1_flag_ || refused_ || receiving()) return;
+    agc_want_ = false;
+    const uint32_t t0 = agc_ms_ = millis();
+    if (configure() == RADIOLIB_ERR_NONE) arm_rx(); else refused_ = true;
+    dio1_flag_ = false;                  // nothing the chip signalled before its reset counts
+    noise_.restart();
+    agc_count_++; agc_took_ms_ = millis() - t0;
 }
 
 // Re-apply PHY parameters to a running radio. Each setter is checked; on the first
@@ -280,6 +341,9 @@ void RadioHal::arm_rx() {
 bool RadioHal::send(const uint8_t* buf, uint16_t len) {
     if (state_ != RX || pend_len_ > 0) return false;  // a send is pending or in flight
     if (len == 0 || len > RADIO_MAX_FRAME) return false;
+    // A transmitter that keeps failing stays off the air (radio_watch.h). The frame is taken and
+    // dropped: handing it back would only fill the queue of a node that cannot send.
+    if (!tx_guard_.may_send(millis())) { tx_quiet_drops_++; return true; }
     // A DIO1 event is pending but unserviced (an RX completed since the last poll).
     // Starting a scan/transmit NOW would desync the state machine: the next poll()
     // would consume that stale flag as if it were OUR event — read a garbage CAD
@@ -354,6 +418,8 @@ void RadioHal::start_cad() {
 void RadioHal::start_pending_tx() {
     // FEM to full-PA before keying up (no-op without a FEM). arm_rx() returns it to
     // RX once the transmission completes (or on the failure path below).
+    // A frame parked before the node went quiet must not go out either.
+    if (!tx_guard_.may_send(millis())) { tx_quiet_drops_++; pend_len_ = 0; arm_rx(); return; }
     fem_set_tx(true);
     // startTransmit copies the frame into the radio FIFO synchronously, so the
     // pending slot frees as soon as the call returns.
@@ -361,6 +427,8 @@ void RadioHal::start_pending_tx() {
     op_limit_ms_ = mesh::radio_tx_limit_ms((uint32_t)(radio_.getTimeOnAir(pend_len_) / 1000u));
     pend_len_ = 0;
     if (st != RADIOLIB_ERR_NONE) {
+        last_err_ = st;
+        tx_guard_.failed(millis());
         // Mirror the old send() failure path: recover into RX and drop the frame
         // (per-hop ARQ re-sends data; beacons have the next period).
         arm_rx();
@@ -369,9 +437,16 @@ void RadioHal::start_pending_tx() {
     }
     state_ = TX;
     op_start_ms_ = tx_start_ms_ = millis(); tx_starts_++;
+#ifdef AGN_EVLOG
+    if (stuck_tx_) { stuck_tx_--; radio_.reset(); }   // bench: the chip forgets the frame, no end is signalled
+#endif
 }
 
 bool RadioHal::poll() {
+#ifdef AGN_SD_CS
+    { static uint32_t last = 0;                  // a card put in after start-up
+      if (state_ == RX && !dio1_flag_ && pend_len_ == 0 && millis() - last > 30000UL) { last = millis(); sd_card_off_bus(); } }
+#endif
     // An interrupt that is already flagged is handled below, however late we got here.
     if (refused_ || !dio1_flag_) {
         switch (mesh::radio_watch(state_ != RX, op_start_ms_, op_limit_ms_, millis(),
@@ -393,6 +468,15 @@ bool RadioHal::poll() {
         if (trim_.silent()) { if (radio_.setFrequency(carrier_mhz(cfg_.freq_hz)) != RADIOLIB_ERR_NONE) refused_ = true; arm_rx(); }
     }
 
+    if (state_ == RX && !dio1_flag_ && !refused_ && noise_.due(millis())) {
+#if defined(AGN_RADIO_LR1110) || defined(AGN_RADIO_SX1276)
+        noise_.add(radio_.getRSSI(false, true), millis());     // true: leave the radio in receive
+#else
+        noise_.add(radio_.getRSSI(false), millis());
+#endif
+    }
+    if (agc_want_ || (agc_on_ && (uint32_t)(millis() - agc_ms_) >= AGC_RESET_MS)) agc_reset();
+
     if (!dio1_flag_) return false;
     dio1_flag_ = false;
 
@@ -400,6 +484,7 @@ bool RadioHal::poll() {
         // Transmission finished — release the radio and go back to listening.
         radio_.finishTransmit();
         tx_count_++;
+        tx_guard_.sent();
         arm_rx();
         return true;
     }

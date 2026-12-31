@@ -1,7 +1,7 @@
 # RLM desktop app
 
-A desktop app to set up and look after the nodes of an RLM mesh, for Windows,
-macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the controller in
+A desktop app to set up and look after the nodes of an RLM mesh, for Windows
+and Linux, built with [Tauri 2](https://tauri.app). It will replace the controller in
 `controller/` and the set-up page in `web/`. Work in progress.
 
 ## What it does so far
@@ -28,6 +28,32 @@ macOS and Linux, built with [Tauri 2](https://tauri.app). It will replace the co
   continued), then the signed install; the node checks the whole image against the hash and
   runs it on trial. About 35 minutes, during which the gateway asks no status questions. A
   node read directly over USB or Bluetooth is shown in a pop-up.
+  "Update several nodes…" does the same for a list of nodes you tick (none is ticked for you):
+  one at a time, the farthest first, each sent, installed and watched through its trial. The
+  first node that fails ends the list.
+- **Ping** (in a node's panel): one small packet to the node and back. Every node that receives
+  it adds itself and the signal it heard it at, so the route shows both ways, with the round
+  trip. One ping a click; results are kept in the history. Needs firmware 0.25.0 or newer on
+  the gateway node, the target and every node between them.
+- **Mobile nodes** are carried around: the map does not ask for their place, shows roughly which node
+  they are near, and never estimates others from them, and being silent raises no alert. The T-Deck and T1000-E are mobile unless you
+  say otherwise; any node can be marked in its details or in the map's "Not placed" list.
+- **Remove a node** that is gone from the list (its details, at the bottom). Only in this app; its
+  history is kept, and "show again" below the list brings it back.
+- **Reconnects** to the last gateway at the start and when the cable or Bluetooth drops
+  (`link.rs`). A USB board is found again by its serial number, on whatever port. "Stop gateway" ends it.
+- **Alerts** (`alerts.rs`): a node gone silent, a low battery, noise well above a node's usual, a
+  lost gateway. Each is told once, and once when it is over, in the app and as a notification.
+  "Clear the list" empties what is shown; a trouble that still lasts is not told a second time.
+- **Graphs** of a node's battery and noise over a day, a week or a month, and the whole history as
+  a table (CSV) for a spreadsheet.
+- **New node, or an update, over USB** (under "Nearby nodes" and on the Firmware update tab): installs the firmware (`flash.rs`; nRF52 through the board's bootloader,
+  ESP32 through its boot ROM), then sets name, role and trusted key (`setup.rs`). An nRF52 board that is
+  slow to come back in its bootloader is tried up to four times before the app gives up.
+- **Newer version:** asks GitHub once a day and shows a link; it installs nothing by itself.
+- Can keep running next to the clock when its window is closed (Settings, off at first).
+- **Light or dark** as the computer is set, or as chosen in Settings.
+- Text can be marked and copied: the lists are not drawn again while something in them is marked.
 - `--gateway <port>` on the command line starts with that USB node as the gateway.
 
 The app works with the firmware as it is and does not change it.
@@ -47,7 +73,7 @@ paused while the app reads it.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| USB | read and gateway tested with the test tools | not tested | read, gateway and the window tested (in WSL) |
+| USB | read and gateway tested; installing firmware on an ESP32-S3 tested on a Heltec V4 (from Linux), and on an nRF52 on a Pro Micro (from Windows, with the test tool); set-up only with simulated boards | not tested | read, gateway and the window tested (in WSL) |
 | Bluetooth | pairing and read tested with the test tool; gateway not yet (see below) | not tested; the system asks for the PIN | not built: needs a BlueZ agent for the PIN |
 
 The window has not run on Windows: Smart App Control blocks unsigned programs, and after the
@@ -88,6 +114,7 @@ Test tools that use the app's own code, without the window:
 ```
 cargo run --example read [port]               # read the nodes on USB
 cargo run --example cmd <port> <command>...   # run console commands
+cargo run --example flash <port> <board> <folder>  # firmware on an ESP32 board, from the web flasher's files
 cargo run --example ble scan                  # Bluetooth: look for nodes
 cargo run --example ble read <address> [pin]  # Bluetooth: pair if a PIN is given, then read
 cargo run --example gw usb <port> [minutes]   # the gateway, printing what it learns
@@ -102,7 +129,9 @@ Microsoft's C runtime and Windows SDK on first use and accepts their licence.
 
 [`.github/workflows/app.yml`](../.github/workflows/app.yml) builds them on GitHub.
 `gh workflow run app.yml -f platform=windows` (or "Run workflow" on GitHub) keeps the installers
-as an artifact of the run; a tag like `app-v0.1.0` builds all three systems into a draft release.
+as an artifact of the run; a tag like `app-v0.1.0` builds Windows and Linux into a draft release.
+macOS has no installer in the releases: the code builds there (`-f platform=macos`), but it is untested
+and nobody has asked for it. Open an issue if you want one.
 On a Windows computer with Smart App Control on, the .msi built there installs and runs, while a
 program built on another machine is blocked.
 

@@ -11,7 +11,7 @@
 # Generated Reticulum instances (contain RNS identity private keys — never commit)
 reticulum/inst_*/
 
-# Test artifacts (received transfers); test_orig.png is kept as the input fixture
+# Test artifacts (received transfers)
 test_recv*.png
 web/fw/
 

@@ -359,13 +359,15 @@ static void shownName(const Person& p, char* out, size_t size) {
   if (out[0] == 0) shortAddr(p.addr, out, 4);
 }
 
-// "-63 dBm  2 mesh hops  1 hop", as the phone app has it; as much of it as is known.
+// "-63 dBm  Hops:RLM 2,RNS 1"; as much of it as is known. RLM: LoRa relays inside the mesh.
+// RNS: Reticulum's own count, between Reticulum nodes.
 static void signalText(const Signal& s, char* out, size_t size) {
-  char a[16] = "", b[20] = "", c[16] = "";
+  char a[16] = "", b[12] = "", c[12] = "";
   if (s.ok) snprintf(a, sizeof(a), "%d dBm", (int)lroundf(s.rssi));
-  if (s.mesh_hops) snprintf(b, sizeof(b), "%u mesh hop%s", s.mesh_hops, s.mesh_hops == 1 ? "" : "s");
-  if (s.hops) snprintf(c, sizeof(c), "%u hop%s", s.hops, s.hops == 1 ? "" : "s");
-  snprintf(out, size, "%s%s%s%s%s", a, *a && (*b || *c) ? "  " : "", b, *b && *c ? "  " : "", c);
+  if (s.mesh_hops) snprintf(b, sizeof(b), "RLM %u", s.mesh_hops);
+  if (s.hops) snprintf(c, sizeof(c), "RNS %u", s.hops);
+  const bool hops = *b || *c;
+  snprintf(out, size, "%s%s%s%s%s%s", a, *a && hops ? "  " : "", hops ? "Hops:" : "", b, *b && *c ? "," : "", c);
 }
 
 static void agoText(uint32_t heard_ms, char* out, size_t size) {
@@ -1500,7 +1502,7 @@ void DeckUi::drawAppBar(const char* title, const char* subtitle, bool back, int 
   if (subtitle) {
     ellipsize(FONT_BOLD, title, 236 - x, buf, sizeof(buf));
     drawText(G, FONT_BOLD, x, 1, C_TEXT, buf);
-    ellipsize(FONT_SMALL, subtitle, 236 - x, buf, sizeof(buf));
+    ellipsize(FONT_SMALL, subtitle, 284 - x, buf, sizeof(buf));   // up to the battery: the second line has that row to itself
     drawText(G, FONT_SMALL, x, 19, C_MUTED, buf);
   } else {
     ellipsize(FONT_TITLE, title, 200 - x, buf, sizeof(buf));
@@ -2143,8 +2145,8 @@ void DeckUi::drawDetails() {
       snprintf(v, sizeof(v), "%d dBm", (int)lroundf(s.rssi)); row(receipt ? "Receipt RSSI" : "RSSI", v);
       snprintf(v, sizeof(v), "%.1f dB", s.snr); row(receipt ? "Receipt SNR" : "SNR", v);
     }
-    num(receipt ? "Receipt mesh" : "Mesh hops", s.mesh_hops);
-    num(receipt ? "Receipt hops" : "Hops", s.hops);
+    num(receipt ? "Receipt RLM" : "RLM hops", s.mesh_hops);
+    num(receipt ? "Receipt RNS" : "RNS hops", s.hops);
   };
   if (!m) {
     Person p;

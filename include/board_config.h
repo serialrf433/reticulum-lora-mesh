@@ -22,7 +22,8 @@
     !defined(AGN_BOARD_LILYGO_TLORAV21_ESP32) && !defined(AGN_BOARD_SEEED_WIOTRACKERL1_NRF52840) && \
     !defined(AGN_BOARD_SEEED_SOLAR_NRF52840) && !defined(AGN_BOARD_HELTEC_V3_ESP32S3) && \
     !defined(AGN_BOARD_HELTEC_T114_NRF52840) && !defined(AGN_BOARD_RAK_3401_NRF52840) && \
-    !defined(AGN_BOARD_WHY_2025BADGE_ESP32C6) && !defined(AGN_BOARD_LILYGO_TDECK_ESP32S3)
+    !defined(AGN_BOARD_WHY_2025BADGE_ESP32C6) && !defined(AGN_BOARD_LILYGO_TDECK_ESP32S3) && \
+    !defined(AGN_BOARD_BQ_STATIONG2_ESP32S3)
 #  if defined(ARDUINO) && !defined(AGN_COMPILE_CHECK)
 #    error "No known AGN_BOARD_* for this env: check the -DAGN_BOARD_ flag in platformio.ini"
 #  endif
@@ -78,7 +79,7 @@
 #elif defined(AGN_BOARD_SEEED_T1000E_NRF52840)
 #  define AGN_BOARD_ID mesh::BOARD_SEEED_T1000E_NRF52840
 // Seeed SenseCAP T1000-E. nRF52840 + Semtech LR1110 (NOT an SX1262). 1.6 V TCXO on
-// the LR1110's DIO3; the RX/TX path is switched inside the radio (no external RXEN).
+// the LR1110's DIO3; the antenna switch hangs on the LR1110's own DIO5-8 (table in radio_hal.cpp).
 // Pins are raw nRF GPIOs from Meshtastic's tracker-t1000-e variant.
 #  define AGN_RADIO_LR1110            // selects the RadioLib LR1110 class in the HAL
 #  define LORA_SPI_NSS   12   // P0.12
@@ -97,11 +98,10 @@
 // (active-low) powers the OLED rail + LoRa antenna boost; the FEM is powered and
 // switched TX/RX in lockstep with the radio state (see radio_hal.cpp). Pins from
 // Meshtastic's heltec_v4 variant.
-//   *** The FEM TX/RX control is board-revision-specific (high-power GC1109 CPS on
-//   GPIO46 vs low-power KCT8103L CTX on GPIO5). Defaults below target the GC1109;
-//   verify on first flash — RF-switch/FEM wiring is the first suspect if the node
-//   comes up "radio: up" but never hears or is never heard. Override the LORA_FEM_*
-//   pins with -D build flags if your unit uses the KCT8103L population. ***
+//   The V4.2 has a GC1109, the V4.3 a KCT8103L; fem_power_up() finds out which, as MeshCore and
+//   Meshtastic do. The line to raise for transmitting differs: GPIO46 (CPS) on the GC1109, GPIO5
+//   (CTX) on the KCT8103L. DIO2 does the rest on both. With the wrong one a V4.3 transmits with
+//   its amplifier in receive mode: it hears well and is heard about 70 dB too weak.
 #  define LORA_SPI_NSS   8
 #  define LORA_DIO1      14   // SX1262 IRQ
 #  define LORA_NRST      12
@@ -126,6 +126,7 @@
 #  ifndef LORA_FEM_TX_EN
 #    define LORA_FEM_TX_EN     46
 #  endif
+#  define LORA_FEM_KCT_CTX     5
 
 // Screen: some V4s have the V3's 0.96" OLED (MeshCore's heltec_v4_oled pins), some a colour
 // screen, some none. Screen::begin() looks for the OLED at start-up and leaves it alone if
@@ -199,7 +200,39 @@
 #  define LORA_VEXT_ON_LEVEL  HIGH
 #  define AGN_OFF_PINS   { 42 }        // screen backlight: nothing is drawn yet
 #  define AGN_HIGH_PINS  { 12, 39 }    // select lines of the screen and the SD card
+// A memory card starts out listening to the shared wires whatever its select line says, and
+// answers on the radio's data line when radio bytes happen to look like a card command. It is
+// told once to use SPI rules, after which it keeps quiet unless selected (radio_hal.cpp).
+#  define AGN_SD_CS      39
 // The board definition's LED is an RGB LED on GPIO 48, which is a microphone clock here.
+#  undef LED_BUILTIN
+
+#elif defined(AGN_BOARD_BQ_STATIONG2_ESP32S3)
+#  define AGN_BOARD_ID mesh::BOARD_BQ_STATIONG2_ESP32S3
+// B&Q Consulting Station G2: ESP32-S3 + SX1262 behind a power amplifier and a low-noise
+// amplifier of its own, 1.3" SH1106 screen. Mains or 12 V powered: no battery sense. Pins, TCXO
+// and limits from MeshCore's station_g2 and Meshtastic's station-g2 variants, which agree.
+//  - Power: the amplifier adds about 20 dB. 19 dBm at the chip is its limit ("max output
+//    without burning out the PA", both projects); 7 dBm, about 0.5 W out, is MeshCore's default.
+//  - Receive gain: the chip's boosted gain is off. After the board's own amplifier it adds
+//    next to nothing and overloads sooner (the maker's notes; MeshCore: "must be OFF").
+#  define LORA_SPI_NSS   11
+#  define LORA_DIO1      48
+#  define LORA_NRST      21
+#  define LORA_BUSY      47
+#  define LORA_SPI_SCK   12
+#  define LORA_SPI_MISO  14
+#  define LORA_SPI_MOSI  13
+#  define LORA_TCXO_VOLTAGE 1.8f
+#  define LORA_MAX_TX_POWER_DBM     19
+#  define LORA_DEFAULT_TX_POWER_DBM 7
+#  define LORA_RX_BOOST_DEFAULT     0
+#  define AGN_SCREEN_SDA 5
+#  define AGN_SCREEN_SCL 6
+#  define AGN_SCREEN_SH1106
+#  define AGN_SCREEN_BUTTON 38          // the user button
+#  define AGN_SCREEN_BUTTON_LOW         // MeshCore reads it active-low
+// The board definition's LED is an RGB LED the Station G2 does not have.
 #  undef LED_BUILTIN
 
 #elif defined(AGN_BOARD_SEEED_XIAOWIO_ESP32S3)
@@ -341,12 +374,23 @@
 #define PHY_PREAMBLE_SYMS 16        // preamble length in symbols
 #define PHY_TX_POWER_DBM  22        // SX1262 max (Meshtastic parity); FCC 915 ISM allows it
 
+// What the SX1262 may draw while transmitting. It needs about 118 mA for 22 dBm; RadioLib leaves the
+// limit at 60 mA, which holds the output below what was set. MeshCore's value on all its boards.
+#ifndef LORA_CURRENT_LIMIT_MA
+#  define LORA_CURRENT_LIMIT_MA 140
+#endif
+
 // SX1262 hardware ceiling (used to range-check PHY_TX_POWER_DBM at init).
 #ifndef LORA_MAX_TX_POWER_DBM
 #  define LORA_MAX_TX_POWER_DBM 22
 #endif
 #ifndef LORA_DEFAULT_TX_POWER_DBM
 #  define LORA_DEFAULT_TX_POWER_DBM PHY_TX_POWER_DBM
+#endif
+// The radio chip's boosted receive gain: a little more sensitive, for about 1 mA. On unless the
+// board has a low-noise amplifier of its own that makes it harmful. `rxboost` changes it per node.
+#ifndef LORA_RX_BOOST_DEFAULT
+#  define LORA_RX_BOOST_DEFAULT 1
 #endif
 
 // A board with a status screen: a small I2C OLED (AGN_SCREEN_SDA) or a colour ST7789 on SPI.

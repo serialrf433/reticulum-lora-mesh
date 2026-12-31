@@ -7,6 +7,7 @@
 // routing, and independent forward/return paths over asymmetric links (Req 3).
 
 #include <unity.h>
+#include <stdio.h>
 #include <vector>
 #include <functional>
 #include "router.h"
@@ -91,6 +92,43 @@ static void test_line_topology() {
     TEST_ASSERT_TRUE(NB == A.next_hop(NC));
     TEST_ASSERT_TRUE(NB == C.next_hop(NA));
     TEST_ASSERT_TRUE(NB == A.next_hop(NB));   // direct neighbour
+}
+
+// A node told not to relay: its neighbours drop their routes through it at once and take
+// another way where there is one. It keeps its own routes, and relays again when told to.
+static void test_node_that_does_not_relay() {
+    Router A(NA), B(NB), C(NC), D(ND);
+    Sim sim; sim.nodes = {&A, &B, &C, &D};
+    bool d_on = false;
+    sim.q = [&d_on](node_id_t f, node_id_t t) -> float {
+        auto link = [&](node_id_t x, node_id_t y) { return (f == x && t == y) || (f == y && t == x); };
+        if (link(NA, NB) || link(NB, NC)) return 0.9f;
+        if (d_on && (link(NA, ND) || link(ND, NC))) return 0.5f;     // a second, poorer way
+        return 0.0f;
+    };
+    sim.converge({NA, NB, NC}, 8);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+
+    B.set_relay(false);
+    sim.round({NA, NB, NC});
+    TEST_ASSERT_TRUE(A.next_hop(NC).is_zero());        // one beacon is enough
+    TEST_ASSERT_TRUE(C.next_hop(NA).is_zero());
+    sim.converge({NA, NB, NC}, 8);
+    TEST_ASSERT_TRUE(A.next_hop(NC).is_zero());        // and it is not learned again
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));            // B itself is still reached
+    TEST_ASSERT_TRUE(NA == B.next_hop(NA));            // and B reaches its neighbours
+    TEST_ASSERT_TRUE(NC == B.next_hop(NC));
+
+    d_on = true;                                       // another relay appears: used, though poorer
+    sim.converge({NA, NB, NC, ND}, 12);
+    TEST_ASSERT_TRUE(ND == A.next_hop(NC));
+    TEST_ASSERT_TRUE(ND == C.next_hop(NA));
+    TEST_ASSERT_TRUE(ND == B.next_hop(ND) || NA == B.next_hop(ND) || NC == B.next_hop(ND));   // B learns of D for itself
+
+    B.set_relay(true);                                 // back on: the better way returns
+    sim.converge({NA, NB, NC, ND}, 12);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NB == C.next_hop(NA));
 }
 
 // --- routing: asymmetric ring, independent per-direction paths (Req 3) -----
@@ -268,11 +306,86 @@ void tearDown() {}
 
 // A beacon has room for only a few routes and reports. Both rotate, so over successive
 // beacons everything is advertised, and nothing is listed twice in one beacon.
+// A node that is switched off must be forgotten soon. Four nodes that all hear each other, and a
+// fifth, X, that stops. One of the four lost X a little earlier than the rest. Seen on a bench:
+// the route to X then went round between the others, one hop longer each time, for 40 minutes.
+static int rounds_until_forgotten(bool lossy) {
+    static const node_id_t NX = nid_from_u32(0xE);
+    Router A(NA), B(NB), C(NC), D(ND), X(NX);
+    Sim sim; sim.nodes = {&A, &B, &C, &D, &X};
+    bool a_hears_x = true;
+    int n = 0;
+    sim.q = [&](node_id_t f, node_id_t t) -> float {
+        if (f == NX && t == NA && !a_hears_x) return 0.0f;
+        if (lossy && ((n + f.b[15] * 3 + t.b[15]) % 4) == 0) return 0.0f;   // a quarter of all beacons lost
+        return 0.9f;
+    };
+    auto step = [&](const std::vector<node_id_t>& on) {
+        sim.round(on);
+        for (Router* r : sim.nodes) r->tick(sim.now);
+        n++;
+    };
+    for (int i = 0; i < 12; i++) step({NA, NB, NC, ND, NX});
+    a_hears_x = false;                                   // A misses X's last beacons
+    for (int i = 0; i < 3; i++) step({NA, NB, NC, ND, NX});
+    n = 0;
+    for (int i = 0; i < 400; i++) {                      // X is off
+        step({NA, NB, NC, ND});
+        bool any = false;
+        for (Router* r : {&A, &B, &C, &D}) if (!r->next_hop(NX).is_zero()) any = true;
+        if (!any) {
+            // ... and it must stay forgotten
+            for (int k = 0; k < 40; k++) {
+                step({NA, NB, NC, ND});
+                for (Router* r : {&A, &B, &C, &D}) if (!r->next_hop(NX).is_zero()) return 1000 + i;
+            }
+            return i + 1;
+        }
+    }
+    return 400;
+}
+
+// The other side of that: a node that moves away, from next to us to two relays off, must be found
+// again. A - B - C in a line; X starts beside A and ends beside C only.
+void test_node_that_moves_away_is_found_again() {
+    static const node_id_t NX = nid_from_u32(0xE);
+    Router A(NA), B(NB), C(NC), X(NX);
+    Sim sim; sim.nodes = {&A, &B, &C, &X};
+    bool moved = false;
+    sim.q = [&](node_id_t f, node_id_t t) -> float {
+        auto link = [&](node_id_t x, node_id_t y) { return (f == x && t == y) || (f == y && t == x); };
+        if (link(NA, NB) || link(NB, NC)) return 0.9f;
+        if (link(NX, NA)) return moved ? 0.0f : 0.9f;
+        if (link(NX, NC)) return moved ? 0.9f : 0.0f;
+        return 0.0f;
+    };
+    auto step = [&]() { sim.round({NA, NB, NC, NX}); for (Router* r : sim.nodes) r->tick(sim.now); };
+    for (int i = 0; i < 12; i++) step();
+    TEST_ASSERT_TRUE(NX == A.next_hop(NX));
+    moved = true;
+    int n = 0;
+    while (n < 60 && !(NB == A.next_hop(NX))) { step(); n++; }
+    char m[48]; snprintf(m, sizeof(m), "found again after %d rounds", n);
+    TEST_MESSAGE(m);
+    // the neighbour timeout, then the time a lost node is not re-learned second-hand, then the news
+    TEST_ASSERT_LESS_OR_EQUAL((int)(NEIGHBOR_TIMEOUT_MS / 10000) + GONE_PERIODS + 4, n);
+    TEST_ASSERT_TRUE(NC == B.next_hop(NX));
+}
+
+void test_switched_off_node_is_forgotten() {
+    const int timeout_rounds = (int)(NEIGHBOR_TIMEOUT_MS / 10000);
+    const int clean = rounds_until_forgotten(false), lossy = rounds_until_forgotten(true);
+    char m[64]; snprintf(m, sizeof(m), "clean=%d lossy=%d", clean, lossy);
+    TEST_MESSAGE(m);
+    TEST_ASSERT_LESS_OR_EQUAL(timeout_rounds + 4, clean);
+    TEST_ASSERT_LESS_OR_EQUAL(timeout_rounds + 8, lossy);
+}
+
 void test_announce_rotates_routes() {
     Router R(NA);
     Announce in; in.origin = NB; in.n_reports = 0; in.caps = 0; in.n_routes = 5;
     for (uint8_t i = 0; i < 5; i++) {
-        in.routes[i].dst = nid_from_u32(0x100 + i); in.routes[i].next_hop = NB;
+        in.routes[i].dst = nid_from_u32(0x100 + i);
         in.routes[i].cost = 16; in.routes[i].hops = 1;
     }
     R.on_beacon(NB, 1.0f, in, 1000);          // R now has self + NB + 5 routes via NB = 7
@@ -385,11 +498,375 @@ void test_beacon_gives_direct_route() {
     TEST_ASSERT_EQUAL_UINT8(1, r->hops);
 }
 
+// --- failed deliveries move traffic to the spare at once ------------------------
+static float full_mesh(node_id_t, node_id_t) { return 0.9f; }
+
+static void test_failed_link_switches_at_once() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C}; sim.q = full_mesh;
+    sim.converge({NA, NB, NC}, 6);
+    TEST_ASSERT_TRUE(NC == A.next_hop(NC));          // direct
+    TEST_ASSERT_TRUE(A.link_failed(NC, sim.now));    // no beacon and no time passes
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));          // the other link is untouched
+    TEST_ASSERT_FALSE(A.link_failed(NC, sim.now));   // a second frame lost with it counts once
+}
+
+// C is out of range for good: A stays on the relay, whatever B goes on saying.
+static void test_failed_link_stays_off_while_silent() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C}; sim.q = full_mesh;
+    sim.converge({NA, NB, NC}, 6);
+    sim.q = [](node_id_t f, node_id_t t) -> float {
+        return ((f == NA && t == NC) || (f == NC && t == NA)) ? 0.0f : 0.9f;
+    };
+    A.link_failed(NC, sim.now);
+    for (int i = 0; i < 20; i++) { sim.round({NA, NB, NC}); TEST_ASSERT_TRUE(NB == A.next_hop(NC)); }
+}
+
+// A link that only had a bad moment is used again: after a wait and then its beacons reporting
+// us, or at once when it acknowledges a frame. Each further failure keeps it off longer.
+static void test_failed_link_comes_back() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C}; sim.q = full_mesh;
+    sim.converge({NA, NB, NC}, 6);
+    // Four periods in which its reports are not believed, then 1, 2, 4 reports.
+    int want[4] = {5, 6, 8, 8};
+    for (int k = 0; k < 4; k++) {
+        TEST_ASSERT_TRUE(A.link_failed(NC, sim.now));
+        int rounds = 0;
+        while (!(NC == A.next_hop(NC)) && rounds < 20) { sim.round({NA, NB, NC}); rounds++; }
+        TEST_ASSERT_EQUAL_INT(want[k], rounds);
+    }
+    A.link_failed(NC, sim.now);
+    TEST_ASSERT_TRUE(A.link_answered(NC));
+    TEST_ASSERT_TRUE(NC == A.next_hop(NC));
+    TEST_ASSERT_FALSE(A.link_answered(NC));
+}
+
+// Without another way the failed link stays in use, so a node with one neighbour is not cut off.
+static void test_failed_link_without_spare_is_kept() {
+    Router A(NA), B(NB);
+    Sim sim; sim.nodes = {&A, &B}; sim.q = full_mesh;
+    sim.converge({NA, NB}, 4);
+    TEST_ASSERT_TRUE(A.link_failed(NB, sim.now));
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));
+    sim.converge({NA, NB}, 3);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NB));
+}
+
+// A spare that would come back through us is no spare: C reaches D only by A.
+static void test_no_spare_through_ourselves() {
+    Router A(NA), C(NC), D(ND);
+    Sim sim; sim.nodes = {&A, &C, &D};
+    sim.q = [](node_id_t f, node_id_t t) -> float {
+        return ((f == NC && t == ND) || (f == ND && t == NC)) ? 0.0f : 0.9f;
+    };
+    sim.converge({NA, NC, ND}, 6);
+    TEST_ASSERT_TRUE(NA == C.next_hop(ND));
+    A.link_failed(ND, sim.now);
+    TEST_ASSERT_TRUE(ND == A.next_hop(ND));
+}
+
+// One-sided link with working traffic: A hears C well, C does not get A's frames. There goes by
+// the relay, back stays direct.
+static void test_one_sided_link_there_by_relay_back_direct() {
+    Router A(NA), B(NB), C(NC);
+    Sim sim; sim.nodes = {&A, &B, &C};
+    sim.q = [](node_id_t f, node_id_t t) -> float { return (f == NA && t == NC) ? 0.1f : 0.9f; };
+    sim.converge({NA, NB, NC}, 8);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NA == C.next_hop(NA));
+}
+
+// A lost neighbour's routes go to the spare when it times out, with no wait for a beacon.
+static void test_timeout_uses_spare() {
+    Router A(NA), B(NB), C(NC), D(ND);
+    Sim sim; sim.nodes = {&A, &B, &C, &D};
+    sim.q = [](node_id_t f, node_id_t t) -> float {
+        if ((f == NA && t == NC) || (f == NC && t == NA)) return 0.0f;
+        return (f == NB || t == NB) ? 0.9f : 0.6f;
+    };
+    sim.converge({NA, NB, NC, ND}, 8);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));
+    for (int i = 0; i < 9; i++) sim.round({NA, NC, ND});     // B silent
+    sim.now += 5000; A.tick(sim.now, 90000, 270000);
+    TEST_ASSERT_TRUE(ND == A.next_hop(NC));
+}
+
+// --- a neighbour that stops hearing us, or that we stop hearing ------------------
+// Beacons every 45 s with the timers running, as on a node. `q` may change under way.
+struct Air {
+    std::vector<Router*> nodes;
+    std::function<float(node_id_t, node_id_t)> q;
+    uint32_t now = 1000;
+    static constexpr uint32_t P = 45000;
+    int lost = 0;                                     // frames given up in deliver()
+
+    Router* get(node_id_t id) { for (Router* n : nodes) if (n->id() == id) return n; return nullptr; }
+    void tick() { for (Router* n : nodes) n->tick(now, P * 9, P * 27); }
+    void beacons() {
+        std::vector<Announce> ann(nodes.size());
+        for (size_t i = 0; i < nodes.size(); i++) { nodes[i]->build_announce(ann[i]); nodes[i]->announced(ann[i], ann[i].n_reports); }
+        for (size_t i = 0; i < nodes.size(); i++)
+            for (Router* r : nodes) {
+                float k = r == nodes[i] ? 0.0f : q(nodes[i]->id(), r->id());
+                if (k > 0.0f) r->on_beacon(nodes[i]->id(), k, ann[i], now);
+            }
+    }
+    void run(int periods) { for (int i = 0; i < periods; i++) { beacons(); for (int k = 0; k < 3; k++) { now += P / 3; tick(); } } }
+
+    // One packet from `at` to `dst`, hop by hop as the firmware does it: a frame needs the hop
+    // to work, its ACK the way back. Without the ACK the sender gives the link up and sends the
+    // frame once more by its new route; a frame that did arrive travels on regardless.
+    bool deliver(node_id_t at, node_id_t dst, int ttl = 6) {
+        if (at == dst) return true;
+        if (ttl == 0) return false;
+        Router* x = get(at);
+        node_id_t nh = x->next_hop(dst);
+        if (nh.is_zero()) return false;
+        const bool there = q(at, nh) > 0.0f, back = q(nh, at) > 0.0f;
+        bool ok = there && deliver(nh, dst, ttl - 1);
+        if (there && back) { x->link_answered(nh); x->frame_heard(nh, now); return ok; }
+        lost++;
+        x->link_failed(nh, now);
+        node_id_t again = x->next_hop(dst);
+        if (!again.is_zero() && again != nh && q(at, again) > 0.0f) {
+            if (q(again, at) > 0.0f) x->link_answered(again);
+            if (deliver(again, dst, ttl - 1)) ok = true;
+        }
+        return ok;
+    }
+    bool message(node_id_t from, node_id_t to) { return deliver(from, to) && deliver(to, from); }   // and its receipt
+};
+
+// What we report about a neighbour falls when its beacons stop, and one or two lost beacons
+// are not enough to leave a good link for a relay.
+static void test_report_falls_when_beacons_stop() {
+    Router A(NA), B(NB), C(NC);
+    Air air; air.nodes = {&A, &B, &C};
+    bool c_heard = true;
+    air.q = [&](node_id_t f, node_id_t t) -> float { return (f == NC && t == NA && !c_heard) ? 0.0f : 0.9f; };
+    air.run(8);
+    auto reported = [&]() { Announce a; A.build_announce(a); for (uint8_t i = 0; i < a.n_reports; i++) if (a.reports[i].id == NC) return a.reports[i].q; return -1.0f; };
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.9f, reported());
+
+    for (int lost = 1; lost <= 2; lost++) {             // one or two beacons lost: nothing moves
+        c_heard = false; air.run(lost); c_heard = true; air.run(2);
+        TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.9f, reported());
+        TEST_ASSERT_TRUE(NC == A.next_hop(NC));
+        TEST_ASSERT_TRUE(NA == C.next_hop(NA));
+    }
+
+    c_heard = false; air.run(3); c_heard = true;        // three in a row: it shows, and comes back
+    TEST_ASSERT_TRUE(reported() < 0.9f * 0.5f);
+    air.run(8);
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.9f, reported());
+    TEST_ASSERT_TRUE(NC == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NA == C.next_hop(NA));
+
+    c_heard = false; air.run(4);                         // gone
+    TEST_ASSERT_TRUE(reported() < 0.9f * 0.4f);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NC));              // no traffic was needed to notice
+    TEST_ASSERT_TRUE(NB == C.next_hop(NA));
+    air.run(3);
+    TEST_ASSERT_TRUE(reported() < 0.9f * 0.15f);
+}
+
+// The drive of 2026-12-27. A sends strongly and hears poorly: parked a mile out, C (and D)
+// still hear A, but A hears only the repeater on the pole, R. A message and its receipt must
+// get through from the first try, and go on doing so for as long as A stays there.
+static void test_parked_node_that_hears_only_the_repeater() {
+    const node_id_t NR = NB;
+    Router A(NA), R(NR), C(NC), D(ND);
+    Air air; air.nodes = {&A, &R, &C, &D};
+    bool away = false;
+    air.q = [&](node_id_t f, node_id_t t) -> float {
+        if (away && t == NA && f != NR) return 0.0f;     // A hears nobody but R
+        return 0.9f;
+    };
+    air.run(8);
+    TEST_ASSERT_TRUE(air.message(NA, NC));
+    TEST_ASSERT_EQUAL_INT(0, air.lost);
+
+    away = true;
+    for (int step = 1; step <= 48; step++) {             // 12 minutes in steps of 15 s
+        air.now += 15000; air.tick();
+        if (step % 3 == 0) air.beacons();                // every 45 s
+        if (step % 2 == 0)                               // a message every 30 s, each way in turn
+            TEST_ASSERT_TRUE_MESSAGE(step % 4 ? air.message(NA, NC) : air.message(NC, NA), "message or receipt lost");
+    }
+    // Only the first message and its receipt ran into the dead link, once each.
+    TEST_ASSERT_EQUAL_INT(2, air.lost);
+    TEST_ASSERT_TRUE(NR == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NR == C.next_hop(NA));
+    TEST_ASSERT_TRUE(NR == D.next_hop(NA));              // D sent nothing and knows it too
+
+    away = false; air.run(6);                            // back home: direct again
+    TEST_ASSERT_TRUE(NC == A.next_hop(NC));
+    TEST_ASSERT_TRUE(NA == C.next_hop(NA));
+    TEST_ASSERT_TRUE(air.message(NA, NC));
+}
+
+// The same with no traffic at all while parked: after four minutes the first message goes
+// through the repeater without a single lost frame.
+static void test_parked_node_idle_then_message() {
+    const node_id_t NR = NB;
+    Router A(NA), R(NR), C(NC);
+    Air air; air.nodes = {&A, &R, &C};
+    bool away = false;
+    air.q = [&](node_id_t f, node_id_t t) -> float { return (away && t == NA && f != NR) ? 0.0f : 0.9f; };
+    air.run(8);
+    away = true; air.run(5);
+    TEST_ASSERT_TRUE(air.message(NA, NC));
+    TEST_ASSERT_TRUE(air.message(NC, NA));
+    TEST_ASSERT_EQUAL_INT(0, air.lost);
+}
+
+
+// --- sequence numbers --------------------------------------------------------------
+static const node_id_t NX = nid_from_u32(0xE0);
+static Announce says(node_id_t dst, uint16_t seq, float cost, uint8_t hops, uint16_t own = 1) {
+    Announce a; a.caps = 0; a.has_seq = true; a.seq = own;
+    a.n_reports = 1; a.reports[0].id = NA; a.reports[0].q = 1.0f; a.reports[0].alias = 3;   // it hears A well
+    a.n_routes = 1; a.routes[0].dst = dst; a.routes[0].seq = seq; a.routes[0].cost = cost; a.routes[0].hops = hops;
+    return a;
+}
+
+// News of a destination is taken from another neighbour only if it is newer than the best we
+// held, or as new and nearer. Anything else may be our own route on its way back to us.
+static void test_old_news_is_refused() {
+    Router A(NA);
+    A.on_beacon(NB, 1.0f, says(NX, 10, 2.0f, 2), 1000);
+    TEST_ASSERT_TRUE(NB == A.next_hop(NX));
+
+    A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), 2000);          // as new, and farther: no spare
+    TEST_ASSERT_FALSE(A.routes().find(NX)->has_alt());
+    A.on_beacon(NC, 1.0f, says(NX, 9, 0.5f, 3), 3000);           // nearer, but older
+    TEST_ASSERT_FALSE(A.routes().find(NX)->has_alt());
+    A.on_beacon(NC, 1.0f, says(NX, 10, 2.5f, 3), 4000);          // as new and nearer than we ever were: a spare
+    TEST_ASSERT_TRUE(A.routes().find(NX)->has_alt());
+    A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), 5000);          // and it is one no longer
+    TEST_ASSERT_FALSE(A.routes().find(NX)->has_alt());
+
+    A.on_beacon(NB, 1.0f, says(NX, 10, COST_INF, MAX_HOPS + 1), 6000);   // B lost it
+    TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());
+    A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), 7000);          // C still has our old route
+    TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());
+    for (uint32_t t = 10000; t <= 300000; t += 10000) {          // and goes on saying so
+        A.on_beacon(NB, 1.0f, says(NX, 10, COST_INF, MAX_HOPS + 1), t);
+        A.on_beacon(NC, 1.0f, says(NX, 10, 4.0f, 3), t + 1);
+        A.tick(t + 2);
+        TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());
+    }
+    A.on_beacon(NC, 1.0f, says(NX, 11, 4.0f, 3), 301000);        // X spoke again: taken at once
+    TEST_ASSERT_TRUE(NC == A.next_hop(NX));
+}
+
+// The count is a circle of 65536: just past the wrap is newer, half the circle away is not.
+static void test_count_wraps() {
+    RoutingTable t; t.set_self(NA, 0);
+    TEST_ASSERT_TRUE(t.offer(NX, NB, 3.0f, 3, 1000, 65534, 2.0f));
+    t.offer(NX, NC, 9.0f, 3, 2000, 3, 8.0f);                     // 5 on, across the wrap
+    TEST_ASSERT_TRUE(t.find(NX)->has_alt());
+    t.withdraw(NX, NB);
+    TEST_ASSERT_TRUE(NC == t.next_hop(NX));
+    t.offer(NX, NB, 3.0f, 3, 3000, 65534, 2.0f);                 // the old count is old now
+    TEST_ASSERT_FALSE(t.find(NX)->has_alt());
+}
+
+// X is switched off. A and B both heard it themselves, and each still says so. As A's link
+// fades, B's word is cheaper, but it is exactly as old as A's own: A must not take it, or the
+// two keep the dead node alive between them. When B really still hears X, its count is newer.
+static void test_fading_link_and_equally_old_word() {
+    for (int alive = 0; alive < 2; alive++) {
+        Router A(NA);
+        Announce x; x.n_reports = 1; x.reports[0].id = NA; x.reports[0].q = 1.0f; x.reports[0].alias = 3;
+        x.n_routes = 0; x.caps = 0; x.has_seq = true;
+        uint32_t t = 1000; uint16_t xs = 1;
+        for (int i = 0; i < 6; i++, t += 10000) {
+            x.seq = xs; A.on_beacon(NX, 1.0f, x, t);
+            A.on_beacon(NB, 1.0f, says(NX, xs, 1.0f, 1), t + 100);
+            A.tick(t + 200); xs++;
+        }
+        TEST_ASSERT_TRUE(NX == A.next_hop(NX));
+        const uint16_t last = (uint16_t)(xs - 1);
+        bool via_b = false, any = false;
+        for (int i = 0; i < 12; i++, t += 10000) {               // A hears X no more
+            A.on_beacon(NB, 1.0f, says(NX, alive ? xs++ : last, 1.0f, 1), t + 100);
+            A.tick(t + 200);
+            if (NB == A.next_hop(NX)) via_b = true;
+            if (!A.next_hop(NX).is_zero()) any = true;
+        }
+        if (alive) {
+            TEST_ASSERT_TRUE(NB == A.next_hop(NX));              // X moved out of A's range only
+        } else {
+            TEST_ASSERT_FALSE(via_b);
+            TEST_ASSERT_TRUE(A.next_hop(NX).is_zero());          // gone with the neighbour timeout
+            TEST_ASSERT_TRUE(any);
+        }
+    }
+}
+
+// A node that restarts begins its count at 1. Its neighbour keeps the count it remembers and
+// says it in its very next beacon; the node carries on above it. Nothing is written to flash.
+static void test_restarted_node_learns_its_count() {
+    for (int off = 0; off < 2; off++) {                          // back at once; back after it was given up
+        Router A(NA); Router* B = new Router(NB);
+        uint32_t t = 1000;
+        auto swap = [&]() {
+            Announce a, b; A.build_announce(a, 0, 2, 2); B->build_announce(b, 0, 2, 2);
+            A.announced(a, a.n_reports); B->announced(b, b.n_reports);
+            A.on_beacon(NB, 1.0f, b, t); B->on_beacon(NA, 1.0f, a, t); t += 10000; A.tick(t); B->tick(t);
+        };
+        for (int i = 0; i < 40; i++) swap();
+        const uint16_t old = A.routes().find(NB)->seq;
+        TEST_ASSERT_EQUAL_UINT16(40, old);
+        delete B; B = new Router(NB);
+        if (off) {
+            for (int i = 0; i < 12; i++) { t += 10000; A.tick(t); }
+            TEST_ASSERT_TRUE(A.next_hop(NB).is_zero());
+        }
+        TEST_ASSERT_EQUAL_UINT16(1, B->seq());
+
+        Announce b; B->build_announce(b, 0, 2, 2); B->announced(b, b.n_reports);
+        A.on_beacon(NB, 1.0f, b, t);
+        TEST_ASSERT_TRUE(NB == A.next_hop(NB));                  // heard itself: believed whatever its count
+        TEST_ASSERT_EQUAL_UINT16(old, A.routes().find(NB)->seq); // and ours is kept
+        Announce a; A.build_announce(a, 7, 2, 2);                // whatever the rotation
+        TEST_ASSERT_TRUE(a.routes[0].dst == NB);
+        TEST_ASSERT_EQUAL_UINT16(old, a.routes[0].seq);
+        A.announced(a, a.n_reports);
+        B->on_beacon(NA, 1.0f, a, t);
+        TEST_ASSERT_EQUAL_UINT16(old + 1, B->seq());
+
+        B->build_announce(b, 0, 2, 2);
+        TEST_ASSERT_EQUAL_UINT16(old + 1, b.seq);
+        A.on_beacon(NB, 1.0f, b, t + 10000);
+        TEST_ASSERT_EQUAL_UINT16(old + 1, A.routes().find(NB)->seq);
+        delete B;
+    }
+}
+
+// A node that does not relay still tells a restarted neighbour its count, without offering it
+// as a route to anyone.
+static void test_count_is_told_without_relaying() {
+    Router A(NA); A.set_relay(false);
+    Announce b; b.n_reports = 0; b.n_routes = 0; b.caps = 0; b.has_seq = true;
+    b.seq = 500; A.on_beacon(NB, 1.0f, b, 1000);
+    b.seq = 1;   A.on_beacon(NB, 1.0f, b, 11000);
+    Announce a; A.build_announce(a, 0, 2, 2);
+    TEST_ASSERT_TRUE(a.routes[0].dst == NB);
+    TEST_ASSERT_EQUAL_UINT16(500, a.routes[0].seq);
+    TEST_ASSERT_GREATER_THAN_UINT8(MAX_HOPS, a.routes[0].hops);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_link_metric_monotonic_and_clamped);
     RUN_TEST(test_link_metric_ewma);
     RUN_TEST(test_line_topology);
+    RUN_TEST(test_node_that_does_not_relay);
     RUN_TEST(test_asymmetric_per_direction);
     RUN_TEST(test_reroute_on_relay_loss);
     RUN_TEST(test_blocked_link_forces_relay);
@@ -402,5 +879,22 @@ int main(int, char**) {
     RUN_TEST(test_first_beacon_reports_everybody);
     RUN_TEST(test_neighbour_restart_seen_from_uptime);
     RUN_TEST(test_beacon_gives_direct_route);
+    RUN_TEST(test_failed_link_switches_at_once);
+    RUN_TEST(test_failed_link_stays_off_while_silent);
+    RUN_TEST(test_failed_link_comes_back);
+    RUN_TEST(test_failed_link_without_spare_is_kept);
+    RUN_TEST(test_no_spare_through_ourselves);
+    RUN_TEST(test_one_sided_link_there_by_relay_back_direct);
+    RUN_TEST(test_timeout_uses_spare);
+    RUN_TEST(test_report_falls_when_beacons_stop);
+    RUN_TEST(test_parked_node_that_hears_only_the_repeater);
+    RUN_TEST(test_parked_node_idle_then_message);
+    RUN_TEST(test_switched_off_node_is_forgotten);
+    RUN_TEST(test_node_that_moves_away_is_found_again);
+    RUN_TEST(test_old_news_is_refused);
+    RUN_TEST(test_count_wraps);
+    RUN_TEST(test_fading_link_and_equally_old_word);
+    RUN_TEST(test_restarted_node_learns_its_count);
+    RUN_TEST(test_count_is_told_without_relaying);
     return UNITY_END();
 }

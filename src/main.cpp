@@ -21,6 +21,7 @@
 #include "link_metric.h"
 #include "announce_codec.h"
 #include "forwarder.h"
+#include "blind.h"
 #include "link_arq.h"
 #include "rf_input.h"
 #include "telemetry.h"
@@ -45,9 +46,15 @@
 // compiled in (radio config is not BLE-specific). fs_compat.h gives us the same
 // InternalFS/File surface on nRF52 (Adafruit LittleFS) and ESP32 (core LittleFS).
 #include "fs_compat.h"
+#if defined(ESP32)
+#include <nvs_flash.h>
+#endif
 #include "ble_name.h"
 #include "boot_ids.h"
 #include "fwxfer.h"
+#include "ping.h"
+#include "duty.h"
+#include "settings.h"
 #ifdef AGN_APP
 #include "builtin_app.h"
 #endif
@@ -207,7 +214,12 @@ static mesh::RNodeResponder rnode = new_rnode();
 #ifdef AGN_BLE
 // A second RNode session for a host on the BLE UART (Sideband, Columba, rnsd with
 // port = ble://). Its radio is "on" only between the host's handshake and its disconnect.
-static mesh::RNodeResponder rnode_ble = new_rnode();
+static mesh::RNodeResponder new_rnode_ble() {
+    mesh::RNodeResponder r = new_rnode();
+    r.set_keep_on_detect(true);            // Android hosts send DETECT as a keepalive
+    return r;
+}
+static mesh::RNodeResponder rnode_ble = new_rnode_ble();
 #endif
 // `kiss auto`: no pinned destination (kiss_dst stays zero). The node reads each RNS
 // packet's header and routes it itself (lib/mesh/rns_edge.h): unicast to the node a
@@ -331,26 +343,116 @@ static void trim_tick() {
     char l[64]; snprintf(l, sizeof(l), "[rf] crystal correction %ld Hz", (long)saved); Serial.println(l);
 }
 
-static void rf_save(const RadioCfg& c) {
+// Boosted receive gain, when it was set by hand (`rxboost`). No file: the board's default.
+static const char     RXB_PATH[] = "/agn_rxb.cfg";
+static const uint32_t RXB_MAGIC  = 0x42524741;   // "AGRB"
+struct __attribute__((packed)) RxbStore { uint32_t magic; uint8_t on; };
+static void rxb_load() {
+    RxbStore rec;
+    File f(InternalFS);
+    if (!f.open(RXB_PATH, FILE_O_READ)) return;
+    int n = f.read((void*)&rec, sizeof(rec));
+    f.close();
+    if (n == (int)sizeof(rec) && rec.magic == RXB_MAGIC) radio.set_rx_boost(rec.on != 0);
+}
+static __attribute__((noinline)) void rxb_save(bool on) {
+    RxbStore want; want.magic = RXB_MAGIC; want.on = on ? 1 : 0;
+    store_save(RXB_PATH, &want, sizeof(want));
+}
+// Set the boosted receive gain: 0 = off, 1 = on, 2 = the board's default (and forget the choice).
+// False where the radio chip has none.
+static __attribute__((noinline)) bool rxb_set(uint8_t how) {
+#if defined(AGN_RADIO_SX1276)
+    (void)how; return false;
+#else
+    if (how > 2) return false;
+    const bool want = how == 2 ? LORA_RX_BOOST_DEFAULT != 0 : how == 1;
+    if (how == 2) InternalFS.remove(RXB_PATH); else rxb_save(want);
+    radio.set_rx_boost(want);
+    radio.agc_reset_soon();            // sets the receiver up again, with the new gain
+    return true;
+#endif
+}
+
+// Relaying and the transmit limit (`relay`, `duty`). No file: relaying by role, no limit.
+// A node that does not relay passes on nothing for others, by route or by flood, and its
+// beacon names its routes as unreachable (Router::set_relay), so its neighbours stop sending
+// frames through it. It still sends and receives its own.
+// By role (`relay auto`, the default): a repeater relays, a companion does not. A companion
+// is with a person, often moving and often indoors: routes through it go stale, and with
+// every phone's node repeating, a busy place fills the air with copies. `relay on` or `off`
+// says it outright and is kept.
+static const char     OPT_PATH[] = "/agn_opt.cfg";
+static const uint32_t OPT_MAGIC  = 0x324F4741;   // "AGO2" (v0.26.0 wrote "AGOP" with relay 0/1 only: not read, so every node starts by role)
+struct __attribute__((packed)) OptStore { uint32_t magic; uint8_t relay; uint8_t duty; };
+static const uint8_t   RELAY_OFF = 0, RELAY_ON = 1, RELAY_AUTO = 2;
+static uint8_t         relay_cfg = RELAY_AUTO;   // what was set
+static bool            relay_on = true;          // what holds now (relay_refresh)
+static mesh::DutyLimit duty;
+static uint32_t        relay_refused = 0;        // frames for others not passed on (`info`)
+static bool node_companion();
+static void relay_refresh() { relay_on = relay_cfg == RELAY_AUTO ? !node_companion() : relay_cfg == RELAY_ON; }
+static void opt_load() {
+    OptStore rec;
+    File f(InternalFS);
+    if (!f.open(OPT_PATH, FILE_O_READ)) return;
+    int n = f.read((void*)&rec, sizeof(rec));
+    f.close();
+    if (n != (int)sizeof(rec) || rec.magic != OPT_MAGIC) return;
+    relay_cfg = rec.relay <= RELAY_AUTO ? rec.relay : RELAY_AUTO;
+    duty.set(rec.duty, millis());
+}
+static __attribute__((noinline)) void opt_save() {
+    OptStore want; want.magic = OPT_MAGIC; want.relay = relay_cfg; want.duty = duty.percent();
+    store_save(OPT_PATH, &want, sizeof(want));
+}
+static const char* opt_line(char* l, size_t cap) {
+    relay_refresh();
+    snprintf(l, cap, "relay %s refused=%lu  duty %u%%%s waits=%lu  relay=%s", relay_on ? "on" : "off", (unsigned long)relay_refused,
+             (unsigned)duty.percent(), duty.limited() ? "" : " (no limit)", (unsigned long)duty.held(),
+             relay_cfg == RELAY_AUTO ? "auto" : "set");
+    return l;
+}
+
+static const char* rxb_line(char* l, size_t cap) {
+#if defined(AGN_RADIO_SX1276)
+    snprintf(l, cap, "rxboost: this radio chip has none");
+#else
+    snprintf(l, cap, "rxboost %s  (this board's default: %s)", radio.rx_boost() ? "on" : "off", LORA_RX_BOOST_DEFAULT ? "on" : "off");
+#endif
+    return l;
+}
+
+static __attribute__((noinline)) void rf_save(const RadioCfg& c) {
     RfStore want; want.magic = RF_MAGIC; want.cfg = c;
     store_save(RF_PATH, &want, sizeof(want));
 }
 
 // --- battery sense (solar telemetry) ----------------------------------------
-// Per-board VBAT pin; the divider/reference product is deliberately NOT
-// hardcoded — one scale factor (mV per ADC count) is calibrated against a real
-// meter (`batt cal <measured_mV>`, typed into the map app at install time) and
-// persisted. Single-point suffices: a resistive divider is linear through zero.
+// Per-board VBAT pin and scale: mV per ADC count on nRF52 (3600 mV / 4096 x the divider), mV per
+// calibrated mV on ESP32. The factors are MeshCore's for the same board. A board whose resistors
+// vary has none and reports no battery until it is calibrated against a meter (`batt cal
+// <measured_mV>`), which also overrides the factor on every other board. One point is enough:
+// a resistive divider is linear through zero.
 #if defined(AGN_BOARD_SEEED_XIAOWIO_NRF52840)
   #define AGN_VBAT_PIN PIN_VBAT
   #define AGN_VBAT_EN  VBAT_ENABLE        // LOW connects the divider; kept LOW (see batt_raw)
+  #define AGN_VBAT_MV_SCALE 2.6367f       // 1M + 510k: x 3.0
 #elif defined(AGN_BOARD_SEEED_WIOTRACKERL1_NRF52840)
   #define AGN_VBAT_PIN PIN_VBAT           // D16 (P0.31, AIN7); 10k/20k divider (2:1)
   #define AGN_VBAT_EN  BAT_READ           // BAT_CTL (P0.04): drive HIGH to connect
   #define AGN_VBAT_EN_ON HIGH
   #define AGN_VBAT_SETTLE_US 5000         // 100 nF filter cap across the divider
+  #define AGN_VBAT_MV_SCALE 1.7578f       // x 2.0
 #elif defined(AGN_BOARD_RAK_4631_NRF52840) || defined(AGN_BOARD_RAK_3401_NRF52840)
   #define AGN_VBAT_PIN PIN_A0             // WisBlock base routes VBAT/divider to A0
+  #define AGN_VBAT_MV_SCALE 1.5040f       // 1M + 1.5M, x 1.711 with RAK's correction for the load
+#elif defined(AGN_BOARD_SEEED_T1000E_NRF52840)
+  #define AGN_VBAT_PIN PIN_A0             // on the sensor supply, which the variant leaves on
+  #define AGN_VBAT_MV_SCALE 1.7578f       // x 2.0
+#elif defined(AGN_BOARD_SEEED_SOLAR_NRF52840)
+  #define AGN_VBAT_PIN PIN_VBAT
+  #define AGN_VBAT_MV_SCALE 2.6367f       // x 3.0
 #elif defined(AGN_BOARD_HELTEC_T114_NRF52840)
   #define AGN_VBAT_PIN 4                  // P0.04 (AIN2): 4.9:1 divider
   #define AGN_VBAT_EN  6                  // drive HIGH to connect the divider
@@ -359,12 +461,19 @@ static void rf_save(const RadioCfg& c) {
   #define AGN_VBAT_MV_SCALE 4.3066f       // 3600 mV / 4096 x 4.9, so usable without `batt cal`
 #elif defined(AGN_BOARD_GENERIC_PROMICRO_NRF52840)
   #define AGN_VBAT_PIN BATTERY_PIN        // faketec variant names it BATTERY_PIN (17)
+  // No factor: two boards measured 1.35 and 1.38, MeshCore assumes 1.82. Needs `batt cal`.
 #elif defined(AGN_BOARD_HELTEC_V3_ESP32S3)
   #define AGN_VBAT_PIN 1                  // 390k/100k divider
   #define AGN_VBAT_EN  37
   #define AGN_VBAT_EN_AUTO                // on-level differs by board revision (V3.2 inverted it)
   #define AGN_VBAT_SETTLE_US 10000        // high-resistance divider
-  #define AGN_VBAT_MV_SCALE 4.9f          // read in calibrated mV, so usable without `batt cal`
+  #define AGN_VBAT_MV_SCALE 5.0715f       // 4.9, and 3.5 % for the load: MeshCore's for the same circuit on the V4
+#elif defined(AGN_BOARD_HELTEC_V4_ESP32S3)
+  #define AGN_VBAT_PIN 1                  // 390k/100k divider, as on the V3
+  #define AGN_VBAT_EN  37
+  #define AGN_VBAT_EN_ON HIGH
+  #define AGN_VBAT_SETTLE_US 10000
+  #define AGN_VBAT_MV_SCALE 5.0715f
 #elif defined(AGN_BOARD_LILYGO_TLORAV21_ESP32)
   #define AGN_VBAT_PIN 35                 // half the battery voltage
   #define AGN_VBAT_MV_SCALE 2.0f          // read in calibrated mV, so usable without `batt cal`
@@ -387,7 +496,8 @@ struct __attribute__((packed)) BattStore { uint32_t magic; float scale; };
   #define AGN_VBAT_SETTLE_US 200
 #endif
 static float    batt_scale   = AGN_VBAT_MV_SCALE;    // mV per ADC count; 0 = uncalibrated
-static uint16_t batt_last_mv = 0;       // refreshed ~60 s; heartbeat prints this
+static uint16_t batt_last_mv = 0;       // refreshed ~60 s; heartbeat prints this. 0 = not known
+static const uint16_t BATT_NONE_MV = 2000;   // below this no battery is connected: none runs a node
 
 static uint16_t batt_raw() {
 #ifdef AGN_VBAT_PIN
@@ -458,6 +568,9 @@ static void batt_cfg_save() {
     store_save(BATT_PATH, &want, sizeof(want));
 }
 
+// Scale the reading so that it shows what a meter does, from the console or a signed command.
+static bool batt_calibrate(uint32_t mv);
+
 static void kiss_cfg_load() {
     InternalFS.begin();   // idempotent (boot-order safe)
     KissStore rec;
@@ -493,14 +606,23 @@ static void node_cfg_load() {
         rec.name[AGN_NAME_MAX] = 0; strncpy(node_name, rec.name, AGN_NAME_MAX); node_name[AGN_NAME_MAX] = 0;
     }
 }
-static void node_cfg_save() {
+static __attribute__((noinline)) void node_cfg_save() {
     NodeStore want = {}; want.magic = NODE_MAGIC;
     strncpy(want.name, node_name, AGN_NAME_MAX); want.name[AGN_NAME_MAX] = 0;
     store_save(NODE_PATH, &want, sizeof(want));
 }
 
 static void batt_refresh() {            // cheap cached read for heartbeat/info
-    batt_last_mv = (batt_scale > 0.0f) ? (uint16_t)(batt_raw() * batt_scale) : 0;
+    const float mv = batt_scale > 0.0f ? batt_raw() * batt_scale : 0.0f;
+    batt_last_mv = mv >= BATT_NONE_MV ? (uint16_t)mv : 0;
+}
+static bool batt_calibrate(uint32_t mv) {
+    const uint16_t raw = batt_raw();
+    if (mv < 1000 || mv > 6000 || raw < 100) return false;   // nothing on the pin (or no pin) to scale
+    batt_scale = (float)mv / (float)raw;
+    batt_cfg_save();
+    batt_refresh();
+    return true;
 }
 
 // --- power settings for unattended (solar) nodes ---------------------------------
@@ -508,7 +630,7 @@ static void batt_refresh() {            // cheap cached read for heartbeat/info
 // low-battery cut-off: below `cut` mV the node stops its radio and sleeps, checking the
 // battery once a minute, and reboots into normal service at `resume` mV. Both are off by
 // default and both need nothing but this node: a cut-off only acts on a calibrated
-// battery reading (`batt cal`), so a board without battery sense never trips it.
+// battery reading, so a board without battery sense never trips it.
 static const char     PWR_PATH[]  = "/agn_pwr.cfg";
 static const uint32_t PWR_MAGIC   = 0x52574741;   // "AGWR"
 struct __attribute__((packed)) PwrStore { uint32_t magic; uint8_t sleep; uint16_t cut_mv; uint16_t resume_mv; };
@@ -527,14 +649,14 @@ static void pwr_cfg_load() {
         pwr_sleep = rec.sleep != 0; pwr_cut_mv = rec.cut_mv; pwr_resume_mv = rec.resume_mv;
     }
 }
-static void pwr_cfg_save() {
+static __attribute__((noinline)) void pwr_cfg_save() {
     PwrStore want; want.magic = PWR_MAGIC; want.sleep = pwr_sleep ? 1 : 0;
     want.cut_mv = pwr_cut_mv; want.resume_mv = pwr_resume_mv;
     store_save(PWR_PATH, &want, sizeof(want));
 }
 // Accepts 0 (off) or a cut-off of 2800..4000 mV; a missing or too-close resume level is
 // set to the cut-off plus 300 mV. Returns false if the cut-off is out of range.
-static bool pwr_set_lowbatt(uint16_t cut, uint16_t resume) {
+static __attribute__((noinline)) bool pwr_set_lowbatt(uint16_t cut, uint16_t resume) {
     if (cut == 0) { pwr_cut_mv = 0; pwr_resume_mv = 0; return true; }
     if (cut < 2800 || cut > 4000) return false;
     if (resume < cut + PWR_MIN_GAP_MV) resume = (uint16_t)(cut + 300);
@@ -557,7 +679,7 @@ static void loc_cfg_load() {
     f.close();
     if (n == (int)sizeof(rec) && rec.magic == LOC_MAGIC && mesh::cell_ok(rec.cell)) my_cell = rec.cell;
 }
-static void loc_set(uint32_t cell) {
+static __attribute__((noinline)) void loc_set(uint32_t cell) {
     if (cell == my_cell) return;
     my_cell = cell; cell_changed = true;
     LocStore want; want.magic = LOC_MAGIC; want.cell = cell;
@@ -684,7 +806,8 @@ static void node_reboot() {
 // back-to-back chunks, faster than the loop drains it while a LoRa frame is being handled.
 static BLEUart   bleuart(768);
 static char      ble_pin[7]      = "000000";   // 6-digit pairing PIN
-static bool      ble_advertising = false;
+static bool      ble_advertising = false;   // it is up: advertising, or a phone is connected
+static bool      ble_wanted = false;        // what was asked for and is saved (`ble on`); it can be asked for and not yet up
 static bool      ble_inited      = false;      // SoftDevice/BLE stack brought up yet?
 
 // These callbacks run in the SoftDevice event task — NEVER do USB/console I/O here.
@@ -809,7 +932,7 @@ static void cfg_save() {
     AgnBleCfg want = {};
     want.magic = CFG_MAGIC;
     strncpy(want.pin, ble_pin, 6); want.pin[6] = 0;
-    want.enabled = ble_advertising ? 1 : 0;
+    want.enabled = ble_wanted ? 1 : 0;    // what was asked, not whether it came up: a start that fails now works after a restart
     AgnBleCfg cur;
     if (cfg_read(cur) && memcmp(&cur, &want, sizeof(want)) == 0) return;  // unchanged -> no write
     store_save(CFG_PATH, &want, sizeof(want));
@@ -829,7 +952,7 @@ static void cfg_load() {
         // BLE/SoftDevice problem at all but a stack overflow on the Ed25519 announce-verify path
         // (fixed in 1f24975: agn_main_task 2048->4096 words + off-stack crypto bufs). With the
         // real cause fixed, the guard is obsolete — see memory v2-ble-hardware-regressions.
-        cfg_ble_enabled = c.enabled;
+        cfg_ble_enabled = ble_wanted = c.enabled;
     } else { ble_gen_pin(); cfg_first_boot = true; }
 }
 
@@ -841,6 +964,12 @@ static void ble_start_adv() {
     // Report only if advertising ACTUALLY started: start() returns false when the underlying
     // sd_ble_gap_adv_start fails (the silent runtime-enable failure that left the node telling
     // the mesh ble=on while dark -> controller showed BLE on when it wasn't). Truthful now.
+#if !defined(ESP32)
+    // Already advertising, or a phone is connected (advertising resumes when it leaves): start()
+    // refuses then. That refusal was taken for "Bluetooth is off" and SAVED, so a second
+    // `ble on`, a new PIN or `ble on` from a connected phone turned Bluetooth off for good.
+    if (ble_connected || Bluefruit.Advertising.isRunning()) { ble_advertising = true; return; }
+#endif
     ble_advertising = Bluefruit.Advertising.start(0);   // 0 = advertise until connected
 }
 static void ble_stop_adv() {
@@ -946,7 +1075,7 @@ static void ble_poll() {
     // KISS (RNode) channel: 0xC0-delimited, shares bf with the HDLC channel, since a host
     // speaks one or the other. Only in KISS mode, so 0xC0 stays free for text otherwise.
     static bool     kin = false, kesc = false;
-    if (!ble_connected) { rnode_ble = new_rnode(); kin = false; inf = false; }
+    if (!ble_connected) { rnode_ble = new_rnode_ble(); kin = false; inf = false; }
     while (bleuart.available()) {
         uint8_t c = (uint8_t)bleuart.read();
         ble_rxb++;
@@ -1081,9 +1210,9 @@ static uint32_t beacon_jitter_ms()   { return beacon_period_ms() / 4; }
 // Miss ~6 beacons (incl. jitter) before declaring a neighbour dead; routes ride
 // the same horizon. At the old fixed numbers (10 s / 90 s) this is unchanged.
 static uint32_t neighbor_timeout_ms() { uint32_t t = beacon_period_ms() * 9; return t < 90000 ? 90000 : t; }
-// A beacon carries about two routes, in rotation, so a route learned from a neighbour is
+// A beacon carries about three routes, in rotation, so a route learned from a neighbour is
 // refreshed once per pass through that neighbour's table, not every beacon. Three times
-// the neighbour timeout (27 beacon periods) covers a table of some 25 routes with margin
+// the neighbour timeout (27 beacon periods) covers a table of some 35 routes with margin
 // for lost beacons. Routes through a neighbour that goes silent still go at once, with it.
 static uint32_t route_timeout_ms()    { return neighbor_timeout_ms() * 3; }
 
@@ -1096,7 +1225,7 @@ static void net_cfg_load() {
     f.close();
     if (n == (int)sizeof(rec) && rec.magic == NET_MAGIC) net_beacon_cfg = rec.beacon_ms;
 }
-static void net_cfg_save() {
+static __attribute__((noinline)) void net_cfg_save() {
     NetStore want; want.magic = NET_MAGIC; want.beacon_ms = net_beacon_cfg;
     store_save(NET_PATH, &want, sizeof(want));
 }
@@ -1242,6 +1371,7 @@ static void ev(char e, const uint8_t* f, uint16_t len) {
     r.b4    = (f && len > sizeof(LinkHeader)) ? f[sizeof(LinkHeader)] : 0;
 }
 static uint8_t bench_sar_drop = 0;
+static node_id_t bench_lost = {};      // `linkloss <hexid>`: nothing passes to or from this neighbour
 #else
 static inline void ev(char, const uint8_t*, uint16_t) {}
 #endif
@@ -1347,6 +1477,7 @@ static void txq_pump() {
     }
     if (txq_quiet && (int32_t)(millis() - txq_quiet_until) >= 0) txq_quiet = false;
     if (!is_ack) { if (txq_ack_wait || txq_quiet) return; k = 0; }
+    if (!is_ack && !duty.may_send(millis())) return;      // over the transmit limit: wait (duty.h)
     TxItem& it = txq[(txq_head + k) % TXQ_DEPTH];
     if (!is_ack && !it.fast) {
         if (!txq_cw_ms) txq_cw_ms = TXQ_GAP_MS + TXQ_SLOT_MS * (uint32_t)random(0, TXQ_SLOTS);
@@ -1354,6 +1485,7 @@ static void txq_pump() {
         if (idle < txq_cw_ms) return;
     }
     if (!radio.send(it.frame, it.len)) return;
+    duty.spent(millis(), lora_airtime_ms(it.len));
     if (!is_ack) txq_cw_ms = 0;
     txq_air_len = it.len;
     ev('T', it.frame, it.len);
@@ -1401,13 +1533,34 @@ static bool arq_resend(void* /*ctx*/, const uint8_t* frame, uint16_t len) {
 // Send a frame addressed to a specific next hop. If the link header carries a real
 // alias (not broadcast), stamp a link sequence + ACK request and hand it to the ARQ
 // engine for retransmit; broadcast fallback frames go out unreliably.
+static mesh::BlindQueue blind_q;
+static uint32_t blind_sent = 0, blind_carried = 0, blind_repeated = 0, blind_dropped = 0;
 static void tx_unicast(uint8_t* frame, uint16_t len, node_id_t next_hop, bool want_ack = true) {
     LinkHeader link;
     memcpy(&link, frame, sizeof(link));
+    // A hop that cannot be confirmed (no next hop, one that has never named us, or one that
+    // leaves our frames unanswered): send the frame blind, for any node that knows the way.
+    if (router && len >= HEADER_BYTES && mesh::blind_needed(*router, next_hop)) {
+        NetHeader net; memcpy(&net, frame + sizeof(LinkHeader), sizeof(net));
+        if (!(net.dst == NODE_ID_BROADCAST) && net_type_of(net.ver_type) != PKT_ACK) {
+            link.next_hop = LINK_ADDR_BROADCAST;
+            link.prev_hop = mesh::blind_tag(my_id);
+            link.link_seq = mesh::BLIND_BUDGET;
+            link.flags    = LINK_FLAG_BLIND;
+            memcpy(frame, &link, sizeof(link));
+            blind_sent++;
+            ev('B', frame, len);
+            txq_push(frame, len);
+            return;
+        }
+    }
     if (want_ack && link.next_hop != LINK_ADDR_BROADCAST) {
         uint8_t seq = arq.next_seq();
         link.link_seq = seq;
         link.flags   |= LINK_FLAG_ACK_REQ;
+#ifdef AGN_EVLOG
+        if (!bench_lost.is_zero() && next_hop == bench_lost) link.next_hop ^= 0x80;   // an alias it does not own
+#endif
         memcpy(frame, &link, sizeof(link));
         uint32_t rto = arq_timeout_ms(len);                // before the push: backlog ahead of it
         txq_push(frame, len);
@@ -1467,7 +1620,7 @@ static void send_beacon() {
     pl.hw_class = 0;                         // 0 = RAK4631
     // Battery rides the formerly-reserved byte: free 1-hop telemetry at beacon
     // cadence (feeds nbrdump/the map); multi-hop telemetry is Phase B's TELEM.
-    pl.batt_pct_plus1 = (batt_scale > 0.0f) ? (uint8_t)(batt_pct(batt_last_mv) + 1) : 0;
+    pl.batt_pct_plus1 = batt_last_mv ? (uint8_t)(batt_pct(batt_last_mv) + 1) : 0;
     pl.uptime_s = (uint16_t)((millis() - boot_ms) / 1000u);
 
     memcpy(frame, &link, sizeof(link));
@@ -1485,10 +1638,13 @@ static void send_beacon() {
     if (router) {
         // Split the room between reports and routes (Router::reports_for). Both lists
         // rotate from beacon to beacon.
-        const uint16_t room = (uint16_t)(ann_cap - mesh::ANNOUNCE_HDR_BYTES - mesh::ANNOUNCE_CAPS_BYTES);
+        const uint16_t room = (uint16_t)(ann_cap - mesh::ANNOUNCE_HDR_BYTES - mesh::ANNOUNCE_CAPS_BYTES
+                                         - mesh::ANNOUNCE_SEQ_BYTES);
         const uint16_t mr = router->reports_for(room);
         uint16_t nb = router->neighbors().count(); if (nb > mr) nb = mr;
         uint8_t  rf = (uint8_t)((room - nb * mesh::ANNOUNCE_REPORT_BYTES) / mesh::ANNOUNCE_ROUTE_BYTES);
+        relay_refresh();
+        router->set_relay(relay_on);
         router->build_announce(ann, beacon_seq, (uint8_t)mr, rf);
         ann_len = mesh::announce_serialize(ann, frame + base, ann_cap);
     }
@@ -1577,6 +1733,7 @@ static void forward_frame(const uint8_t* buf, uint16_t len, node_id_t next, uint
 
     NetHeader net;
     memcpy(&net, frame + sizeof(LinkHeader), sizeof(net));
+    if (!relay_on && !(net.src == my_id)) { relay_refused++; return; }   // only our own frames (a retry by another way)
     net.ttl = out_ttl;
     memcpy(frame + sizeof(LinkHeader), &net, sizeof(net));
 
@@ -1585,6 +1742,69 @@ static void forward_frame(const uint8_t* buf, uint16_t len, node_id_t next, uint
     txq_next_fast = true;
     tx_unicast(frame, len, next);            // each hop runs its own ARQ
     txq_next_fast = false;
+}
+
+// A neighbour left a frame unanswered through every retry. Stop trusting that link, and when
+// another neighbour offers a way to the destination, send the frame once more by that one.
+static uint32_t diag_rerouted = 0;
+static void arq_failed(void* /*ctx*/, node_id_t via, const uint8_t* f, uint16_t len) {
+    if (!router) return;
+    ev('F', f, len);
+    router->link_failed(via, millis());
+    NetHeader net;
+    if (len < HEADER_BYTES) return;
+    memcpy(&net, f + sizeof(LinkHeader), sizeof(net));
+    node_id_t next = router->next_hop(net.dst);
+    // No other neighbour offers a way: the frame goes out blind (forward_frame sees that the
+    // hop is not to be trusted). A receiver that did get the first copy drops this one.
+    if (!(next.is_zero() || next == via || router->link_addr_for(next) == LINK_ADDR_NONE)) diag_rerouted++;
+    forward_frame(f, len, next, net.ttl);
+}
+
+// A blind frame for somebody else was heard: wait a random moment, then carry it on by our
+// own confirmed route or repeat it blind (blind_tick). Nodes with a route answer first.
+static void blind_heard(const uint8_t* buf, uint16_t len, const NetHeader& net, const LinkHeader& lh) {
+    if (!router || !forwarder || forwarder->has_seen(net.src, net.pkt_id)) return;
+    if (!relay_on) { relay_refused++; return; }
+    mesh::BlindPlan p = mesh::blind_plan(*router, net.dst, lh.prev_hop, lh.link_seq, net.ttl);
+    if (p.act == mesh::BlindAct::NONE) { blind_dropped++; return; }
+    // A ping lists every node that takes it in, with the signal it arrived at (known only now).
+    uint8_t pf[1 + MAX_PAYLOAD];
+    if (net_type_of(net.ver_type) == PKT_PING && len <= MAX_PAYLOAD) {
+        memcpy(pf, buf, len);
+        uint16_t pl = mesh::ping_add(pf + HEADER_BYTES, (uint16_t)(len - HEADER_BYTES), MAX_PAYLOAD - HEADER_BYTES,
+                                     my_id, rx_sig.rssi, rx_sig.snr, true);
+        if (!pl) return;
+        buf = pf; len = (uint16_t)(HEADER_BYTES + pl);
+    }
+    uint32_t wait = p.act == mesh::BlindAct::CARRY ? (uint32_t)random(50, 400) : (uint32_t)random(400, 1000);
+    if (blind_q.offer(net.src, net.pkt_id, p.act, buf, len, millis() + wait) == mesh::BlindQueue::FULL) blind_dropped++;
+}
+static void blind_tick() {
+    static uint8_t f[mesh::BLIND_FRAME_MAX];
+    mesh::BlindAct was;
+    uint16_t len = blind_q.due(millis(), f, &was);
+    if (!len || !router || !forwarder) return;
+    LinkHeader lh; NetHeader net;
+    memcpy(&lh, f, sizeof(lh)); memcpy(&net, f + sizeof(LinkHeader), sizeof(net));
+    if (forwarder->has_seen(net.src, net.pkt_id)) return;      // it reached us by a confirmed hop meanwhile
+    mesh::BlindPlan p = mesh::blind_plan(*router, net.dst, lh.prev_hop, lh.link_seq, net.ttl);   // routes may have moved
+    if (p.act == mesh::BlindAct::CARRY) {
+        forwarder->mark_seen(net.src, net.pkt_id);
+        blind_carried++;
+        forward_frame(f, len, p.next_hop, (uint8_t)(net.ttl - 1));
+    } else if (p.act == mesh::BlindAct::REPEAT && blind_q.spend(millis(), lora_airtime_ms(len))) {
+        forwarder->mark_seen(net.src, net.pkt_id);
+        lh.prev_hop = mesh::blind_tag(my_id);
+        lh.link_seq = (uint8_t)(lh.link_seq - 1);
+        net.ttl     = (uint8_t)(net.ttl - 1);
+        memcpy(f, &lh, sizeof(lh)); memcpy(f + sizeof(LinkHeader), &net, sizeof(net));
+        blind_repeated++;
+        ev('B', f, len);
+        txq_push(f, len);
+    } else {
+        blind_dropped++;
+    }
 }
 
 // --- distributed locator directory (Phase 2) ------------------------------------
@@ -1650,6 +1870,7 @@ static void send_loc_flood(const uint8_t* msg, uint16_t mlen, uint8_t ttl,
 static void loc_reflood(const uint8_t* buf, uint16_t len, uint8_t out_ttl) {
     uint8_t frame[1 + MAX_PAYLOAD];
     if (len > sizeof(frame)) return;
+    if (!relay_on) { relay_refused++; return; }
     memcpy(frame, buf, len);
     LinkHeader link; memcpy(&link, frame, sizeof(link));
     link.prev_hop = LINK_ADDR_NONE; link.next_hop = LINK_ADDR_BROADCAST; link.flags = 0;
@@ -1846,7 +2067,7 @@ static void ctrl_cfg_load() {
         ctrl_have_key = true;
     }
 }
-static void ctrl_cfg_save() {
+static __attribute__((noinline)) void ctrl_cfg_save() {
     CtrlStore want; want.magic = CTRL_MAGIC;
     memcpy(want.pubkey, ctrl_pubkey, 32); want.counter = ctrl_counter;
     store_save(CTRL_PATH, &want, sizeof(want));
@@ -1879,6 +2100,89 @@ static void ctrl_heartbeat_sweep() {
     ctrl_power_managed = false;   // disarm until the controller returns
 }
 
+// ---- The settings table (lib/mesh/settings.h) ----
+// One row per setting a signed command can change. A flag or a number also gets its console
+// command (`<name> [<value>]`) and its place in a status reply from the row alone; to add
+// one, write its two functions and its row, and give it a key in control.h.
+static bool set_reboot(const uint8_t*) { reboot_at = millis() + 3000; return true; }   // after the ACK has drained
+static bool set_name(const uint8_t* v) {
+    uint8_t n = 0;
+    while (n < AGN_NAME_MAX && v[n]) { if (v[n] < 0x20 || v[n] == 0x7F) return false; n++; }
+    memcpy(node_name, v, n); node_name[n] = 0;
+    node_cfg_save(); ble_rename();
+    return true;
+}
+static bool set_beacon(const uint8_t* v) {
+    const uint16_t s = (uint16_t)(v[0] | (v[1] << 8));
+    if (s != 0 && s < 5) return false;           // 0 = automatic, else 5..600
+    net_beacon_cfg = (uint32_t)s * 1000; net_cfg_save();
+    return true;
+}
+static bool set_sleep(const uint8_t* v) { pwr_sleep = v[0] != 0; pwr_cfg_save(); return true; }
+static bool set_lowbatt(const uint8_t* v) {
+    if (!pwr_set_lowbatt((uint16_t)(v[0] | (v[1] << 8)), (uint16_t)(v[2] | (v[3] << 8)))) return false;
+    pwr_cfg_save();
+    return true;
+}
+static bool set_battcal(const uint8_t* v) { return batt_calibrate((uint16_t)(v[0] | (v[1] << 8))); }
+// Saves the power the node runs at now, so it survives a restart. It names that power and is
+// refused for any other, and while a lowered power is still on its 60 s trial: only a power
+// the controller has reached the node at can be saved.
+static bool set_power(const uint8_t* v) {
+    if (ctrl_revert_ms || (int8_t)v[0] != radio.config().power_dbm) return false;
+    rf_save(radio.config());
+    ctrl_power_managed = false;                  // saved = running: nothing to fall back to
+    return true;
+}
+// Signed by the key it replaces. All-zero is refused: it would lock the node to a key nobody holds.
+static bool set_ctrlkey(const uint8_t* v) {
+    bool zero = true;
+    for (uint8_t i = 0; i < 32; i++) if (v[i]) zero = false;
+    if (zero) return false;
+    memcpy(ctrl_pubkey, v, 32); ctrl_cfg_save();
+    return true;
+}
+static bool set_loc(const uint8_t* v) {
+    const bool none = !v[0] && !v[1] && !v[2] && !v[3];
+    const uint32_t c = mesh::cell_read(v);
+    if (!none && !c) return false;
+    loc_set(c);
+    return true;
+}
+static bool set_relay(const uint8_t* v)   { relay_cfg = v[0] ? RELAY_ON : RELAY_OFF; relay_refresh(); opt_save(); return true; }
+static bool set_rxboost(const uint8_t* v) { return rxb_set(v[0]); }
+static bool set_duty(const uint8_t* v)    { if (!duty.set(v[0], millis())) return false; opt_save(); return true; }
+static int32_t now_relay()   { relay_refresh(); return relay_on ? 1 : 0; }
+static int32_t now_duty()    { return duty.percent(); }
+static int32_t now_rxboost() {
+#if defined(AGN_RADIO_SX1276)
+    return mesh::SET_UNSAID;                     // this radio chip has none
+#else
+    return radio.rx_boost() ? 1 : 0;
+#endif
+}
+static const mesh::Setting SETTINGS[] = {
+    // key, kind, bytes, name, lo, hi, apply, now, help
+    { mesh::CTRL_SET_REBOOT, mesh::SET_ACTION, 0, "reboot", 0, 0, set_reboot,  nullptr,     nullptr },
+    { mesh::CTRL_SET_NAME, mesh::SET_OTHER, 0, "name", 0, 0, set_name,    nullptr,     nullptr },
+    { mesh::CTRL_SET_BEACON, mesh::SET_NUMBER, 2, "beacon", 0, 600, set_beacon,  nullptr,     nullptr },
+    { mesh::CTRL_SET_SLEEP, mesh::SET_FLAG, 1, "sleep", 0, 1, set_sleep,   nullptr,     nullptr },
+    { mesh::CTRL_SET_LOWBATT, mesh::SET_OTHER, 0, "lowbatt", 0, 0, set_lowbatt, nullptr,     nullptr },
+    { mesh::CTRL_SET_CTRLKEY, mesh::SET_OTHER, 0, "ctrlkey", 0, 0, set_ctrlkey, nullptr,     nullptr },
+#ifdef AGN_FW_LOADER
+    { mesh::CTRL_SET_FW, mesh::SET_OTHER, 0, "fw", 0, 0, fwx_manifest, nullptr,    nullptr },
+    { mesh::CTRL_SET_FWGO, mesh::SET_OTHER, 0, "fwgo", 0, 0, fwx_go,      nullptr,     nullptr },
+#endif
+    { mesh::CTRL_SET_LOC, mesh::SET_OTHER, 0, "loc", 0, 0, set_loc,     nullptr,     nullptr },
+    { mesh::CTRL_SET_BATTCAL, mesh::SET_NUMBER, 2, "battcal", 0, 65535, set_battcal, nullptr,   nullptr },
+    { mesh::CTRL_SET_POWER, mesh::SET_OTHER, 0, "power", 0, 0, set_power,   nullptr,     nullptr },
+    // Since v0.26.0. These are reported in the settings list of a status reply.
+    { mesh::CTRL_SET_RELAY, mesh::SET_FLAG, 1, "relay", 0, 1, set_relay,   now_relay,   "relay [on|off|auto]   (pass on frames for other nodes; auto: a repeater does, a companion does not; saved)" },
+    { mesh::CTRL_SET_RXBOOST, mesh::SET_NUMBER, 1, "rxboost", 0, 2, set_rxboost, now_rxboost, nullptr },
+    { mesh::CTRL_SET_DUTY, mesh::SET_NUMBER, 1, "duty", 1, 100, set_duty,    now_duty,    "duty [<1-100>]   (the most of the time the node may transmit, percent; 100 = no limit; saved)" },
+};
+static const uint8_t N_SETTINGS = sizeof(SETTINGS) / sizeof(SETTINGS[0]);
+
 // Apply a signature-verified command and ack the controller. reply_to==my_id
 // means a local self-loopback (ack goes to the console, not the air).
 static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
@@ -1893,53 +2197,9 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
         if (an) send_loc_unicast(reply_to, a, an, PKT_CONTROL);
     };
     if (m.cmd == mesh::CTRL_SET) {
-        // One persisted setting. ACK: applied = the key, provisional = 0. A value the node
-        // will not accept is logged and not acknowledged, like any other refusal.
-        const uint8_t* v = m.val;
-        uint16_t u0 = (uint16_t)(v[0] | (v[1] << 8)), u1 = (uint16_t)(v[2] | (v[3] << 8));
-        bool ok = true;
-        switch (m.key) {
-        case mesh::CTRL_SET_REBOOT:
-            reboot_at = millis() + 3000;         // after the ACK has drained
-            break;
-        case mesh::CTRL_SET_NAME: {
-            uint8_t n = 0;
-            while (n < AGN_NAME_MAX && v[n]) { if (v[n] < 0x20 || v[n] == 0x7F) ok = false; n++; }
-            if (!ok) break;
-            memcpy(node_name, v, n); node_name[n] = 0;
-            node_cfg_save(); ble_rename();
-            break; }
-        case mesh::CTRL_SET_BEACON:
-            if (u0 != 0 && (u0 < 5 || u0 > 600)) { ok = false; break; }
-            net_beacon_cfg = (uint32_t)u0 * 1000; net_cfg_save();
-            break;
-        case mesh::CTRL_SET_SLEEP:
-            pwr_sleep = v[0] != 0; pwr_cfg_save();
-            break;
-        case mesh::CTRL_SET_LOWBATT:
-            ok = pwr_set_lowbatt(u0, u1);
-            if (ok) pwr_cfg_save();
-            break;
-        case mesh::CTRL_SET_CTRLKEY: {
-            // Signed by the key it replaces. All-zero is refused: it would lock the node
-            // to a key nobody holds.
-            bool zero = true;
-            for (uint8_t i = 0; i < 32; i++) if (v[i]) zero = false;
-            if (zero) { ok = false; break; }
-            memcpy(ctrl_pubkey, v, 32); ctrl_cfg_save();
-            break; }
-        case mesh::CTRL_SET_LOC: {
-            bool none = !v[0] && !v[1] && !v[2] && !v[3];
-            uint32_t c = mesh::cell_read(v);
-            ok = none || c;
-            if (ok) loc_set(c);
-            break; }
-#ifdef AGN_FW_LOADER
-        case mesh::CTRL_SET_FW:   ok = fwx_manifest(v); break;
-        case mesh::CTRL_SET_FWGO: ok = fwx_go(v);       break;
-#endif
-        default: ok = false;
-        }
+        // One persisted setting (the table above). ACK: applied = the key, provisional = 0.
+        // A value the node will not accept is logged and not acknowledged, like any other refusal.
+        const bool ok = mesh::setting_apply(mesh::setting_by_key(SETTINGS, N_SETTINGS, m.key), m.val);
         snprintf(line, sizeof(line), "[ctrl] SET key=%u %s (counter=%lu)", (unsigned)m.key,
                  ok ? "applied" : "REFUSED", (unsigned long)m.counter);
         g_con->println(line);
@@ -2014,7 +2274,7 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
         // unreliable (on never advertised; a live off worked only intermittently), but the boot
         // path is deterministic: persist enabled=on, ack, reboot — on=advertise, off=stay down.
         if (!on) ble_stop_adv();      // best-effort immediate stop; the reboot is the real guarantee
-        ble_advertising = on;         // cfg_save persists `enabled` from this; boot applies it
+        ble_wanted = ble_advertising = on;   // cfg_save persists `enabled` from this; boot applies it
         cfg_save();
         reboot_at = millis() + 3000;  // reboot after the ack drains the TX queue
         snprintf(line, sizeof(line), "[ctrl] BLE %s — rebooting (counter=%lu)",
@@ -2048,7 +2308,7 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
             // a retune that breaks mesh connectivity is recoverable over BLE rescue (remote-config §4).
             rf_save(c);                       // persist the new PHY (applied on the reboot below)
 #ifdef AGN_BLE
-            ble_advertising = true; cfg_save();   // BLE-on rescue across the retune reboot
+            ble_wanted = ble_advertising = true; cfg_save();   // BLE-on rescue across the retune reboot
 #endif
             snprintf(l, sizeof(l), "[ctrl] RETUNE staged freq=%lu bw=%lu sf=%u cr=%u sync=0x%02X pre=%u — rebooting (counter=%lu)",
                      (unsigned long)c.freq_hz, (unsigned long)c.bw_hz, (unsigned)c.sf, (unsigned)c.cr,
@@ -2123,7 +2383,7 @@ static const uint32_t STATUS_REPLY_COOLDOWN_MS = 30000;
 
 static void telem_flood_batt() {
     // Uncalibrated: battery unknown (0), sent only for the sake of the location.
-    uint8_t pp1 = (batt_scale > 0.0f) ? (uint8_t)(batt_pct(batt_last_mv) + 1) : 0;
+    uint8_t pp1 = batt_last_mv ? (uint8_t)(batt_pct(batt_last_mv) + 1) : 0;
     uint8_t m[8];
     uint16_t n = mesh::telem_build_batt(batt_last_mv, pp1, my_cell, m, sizeof(m));
     if (n) send_loc_flood(m, n, DEFAULT_TTL, PKT_TELEM);
@@ -2132,11 +2392,24 @@ static void telem_flood_batt() {
 
 // What this node is: a companion if a phone or computer can attach to it (RNode mode or
 // Bluetooth is on), otherwise a repeater. Nothing to set: it follows from those two.
+// A board with its own messenger serves a person too, with nothing attached.
 static bool node_companion() {
+#ifdef AGN_APP
+    return true;
+#endif
 #ifdef AGN_BLE
-    if (ble_advertising) return true;
+    if (ble_advertising || ble_wanted) return true;
 #endif
     return kiss_mode || kiss_pause.active();
+}
+
+// The noise figure needs about 6 s of listening after a start or a receiver reset.
+static const char* agc_line(char* l, size_t cap) {
+    char n[12]; if (radio.noise_dbm()) snprintf(n, sizeof(n), "%d", (int)radio.noise_dbm()); else snprintf(n, sizeof(n), "?");
+    // noise: the median of the last 3.5 minutes; peak: the highest 6 s figure in them; last: the newest
+    snprintf(l, cap, "rx noise=%s peak=%d last=%d agc=%s resets=%lu took=%lums", n, (int)radio.noise_peak_dbm(), (int)radio.noise_last_dbm(),
+             radio.agc_reset_on() ? "on" : "off", (unsigned long)radio.agc_reset_count(), (unsigned long)radio.agc_reset_ms());
+    return l;
 }
 
 // `[loc] <id> cell=<6 characters>|none`, the line the controller and the set-up page read.
@@ -2147,13 +2420,13 @@ static const char* loc_line(node_id_t id, uint32_t cell, char* l, size_t cap) {
 }
 
 static void telem_print_status(node_id_t origin, const mesh::TelemMsg& m) {
-    char line[160]; char orighx[33]; nid_hex(origin, orighx);
+    char line[208]; char orighx[33]; nid_hex(origin, orighx);
     loc_line(origin, m.cell, line, sizeof(line));       // before [status], whose `nbr` lines must follow it
 #ifdef AGN_BLE
     if (ble_connected && !ble_rnode_on()) bleuart.println(line);
 #endif
     Serial.println(line);
-    if (m.has_settings) {   // `[set] <id> lowbatt=<cut>/<resume>|off beacon=<s>|auto sleep=0|1 [board=<name>|#<number>]`
+    if (m.has_settings) {   // `[set] <id> lowbatt=<cut>/<resume>|off beacon=<s>|auto sleep=0|1 [board=<name>|#<number>] [noise=<dBm>] [<name>=<value> …]` (the last from the settings list: relay, rxboost, duty, …)
         char lb[16], bc[8];
         if (m.cut_mv) snprintf(lb, sizeof(lb), "%u/%u", (unsigned)m.cut_mv, (unsigned)m.resume_mv);
         else snprintf(lb, sizeof(lb), "off");
@@ -2164,6 +2437,11 @@ static void telem_print_status(node_id_t origin, const mesh::TelemMsg& m) {
             size_t k = strlen(line); const char* bn = mesh::board_name(m.board);
             if (bn) snprintf(line + k, sizeof(line) - k, " board=%s", bn);
             else snprintf(line + k, sizeof(line) - k, " board=#%u", (unsigned)m.board);
+        }
+        if (m.noise) { size_t k = strlen(line); snprintf(line + k, sizeof(line) - k, " noise=%d", (int)m.noise); }
+        if (m.list_len) {   // every setting since v0.26.0, by name; one this firmware does not know as k<key>=<hex>
+            size_t k = strlen(line);
+            mesh::settings_list_text(SETTINGS, N_SETTINGS, m.list, m.list_len, line + k, (uint16_t)(sizeof(line) - k));
         }
 #ifdef AGN_BLE
         if (ble_connected && !ble_rnode_on()) bleuart.println(line);
@@ -2230,8 +2508,10 @@ static void on_telem_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, 
                 mesh::TelemNbr nbrs[mesh::TELEM_NBR_MAX];
                 uint8_t nn = 0;
                 // One frame: a reply that does not fit is never sent, so list what fits.
+                uint8_t slist[mesh::SET_LIST_MAX];  // the settings a reply names one by one (settings.h)
+                const uint8_t slen = (uint8_t)mesh::settings_list(SETTINGS, N_SETTINGS, slist, sizeof(slist));
                 const uint8_t room = mesh::telem_reply_room(AGN_FW_VERSION, node_name, my_cell,
-                                                            MAX_PAYLOAD - HEADER_BYTES, true);
+                                                            MAX_PAYLOAD - HEADER_BYTES, true, slen);
                 if (router) {
                     const mesh::NeighborTable& nt = router->neighbors();
                     for (uint8_t i = 0; i < mesh::MAX_NEIGHBORS && nn < room; i++) {
@@ -2251,7 +2531,7 @@ static void on_telem_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, 
                     }
                 }
                 uint8_t r[MAX_PAYLOAD - HEADER_BYTES];
-                uint8_t pp1 = (batt_scale > 0.0f) ? (uint8_t)(batt_pct(batt_last_mv) + 1) : 0;
+                uint8_t pp1 = batt_last_mv ? (uint8_t)(batt_pct(batt_last_mv) + 1) : 0;
                 uint8_t flags = node_companion() ? mesh::TELEM_FLAG_COMPANION : 0;
 #ifdef AGN_BLE
                 if (ble_advertising) flags |= mesh::TELEM_FLAG_BLE;   // proof-of-config: report advertising state
@@ -2259,7 +2539,8 @@ static void on_telem_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, 
                 mesh::TelemSettings set;            // what the reply does not otherwise show
                 set.cut_mv = pwr_cut_mv; set.resume_mv = pwr_resume_mv;
                 set.beacon_s = (uint16_t)(net_beacon_cfg / 1000); set.sleep = pwr_sleep;
-                set.board = AGN_BOARD_ID;
+                set.board = AGN_BOARD_ID; set.noise = radio.noise_dbm();
+                set.list = slist; set.list_len = slen;
                 uint16_t rlen = mesh::telem_build_reply(batt_last_mv, pp1,
                         (uint16_t)((millis() - boot_ms) / 60000u),
                         radio.config().power_dbm, radio.config().sf, flags, AGN_FW_VERSION,
@@ -2311,6 +2592,70 @@ static void on_fw_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, con
 #ifdef AGN_FW_LOADER
     fwx_on_msg(net.src, pay, plen);
 #endif
+}
+
+// Ping (lib/mesh/ping.h): routed unicast. Every node that takes one in adds itself and the
+// signal it heard the frame at, so the node that asked gets the route out and the route back.
+static mesh::PingWait ping_wait;
+static uint32_t ping_got = 0, ping_answered = 0, ping_last_answer_ms = 0;
+__attribute__((noinline)) static void on_ping_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, const LinkHeader& lh) {
+    if (!forwarder || net.dst == NODE_ID_BROADCAST || len > MAX_PAYLOAD) return;
+    uint8_t f[1 + MAX_PAYLOAD];
+    memcpy(f, buf, len);
+    uint8_t* pay = f + HEADER_BYTES;
+    uint16_t plen = mesh::ping_add(pay, (uint16_t)(len - HEADER_BYTES), MAX_PAYLOAD - HEADER_BYTES, my_id,
+                                   rx_sig.rssi, rx_sig.snr, (lh.flags & LINK_FLAG_BLIND) != 0);
+    if (!plen) return;                                   // not a ping message
+    mesh::PacketRef p{ net.src, net.dst, net.pkt_id, net.ttl };
+    mesh::Decision d = forwarder->decide(p);
+    if (d.action == mesh::Action::FORWARD && lh.next_hop != LINK_ADDR_BROADCAST) {
+        forward_frame(f, (uint16_t)(HEADER_BYTES + plen), d.next_hop, d.out_ttl);
+        return;
+    }
+    if (d.action != mesh::Action::DELIVER) return;
+    if (pay[0] == mesh::PING_ASK) {
+        ping_got++;
+        // One answer in a while, whoever asks: bounds the airtime pings can draw from this node.
+        if (ping_answered && (uint32_t)(millis() - ping_last_answer_ms) < mesh::PING_ANSWER_GAP_MS) return;
+        mesh::ping_answer(pay, plen);
+        ping_last_answer_ms = millis(); ping_answered++;
+        send_loc_unicast(net.src, pay, plen, PKT_PING);
+        return;
+    }
+    uint32_t took = 0;
+    uint16_t seq = (uint16_t)(pay[1] | (pay[2] << 8));
+    if (!ping_wait.answered(net.src, seq, millis(), &took)) return;
+    char l[mesh::PING_WAY_TEXT]; char hx[33]; nid_hex(net.src, hx);
+    snprintf(l, sizeof(l), "[ping] %s seq=%u ms=%lu out=", hx, (unsigned)seq, (unsigned long)took);
+    g_con->print(l);
+    mesh::ping_way_text(pay, false, l, sizeof(l));
+    g_con->print(l);
+    g_con->print(" back=");
+    mesh::ping_way_text(pay, true, l, sizeof(l));
+    g_con->println(l);
+}
+// `ping` on the console: without a node, the counters; with one, send a ping to it.
+__attribute__((noinline)) static void ping_command(const char* a) {
+    char l[72];
+    node_id_t t = {};
+    if (a) nid_from_hex(a, t);
+    uint16_t seq = 0;
+    if (!a) snprintf(l, sizeof(l), "ping got=%lu answered=%lu", (unsigned long)ping_got, (unsigned long)ping_answered);
+    else if (t.is_zero() || t == my_id) snprintf(l, sizeof(l), "usage: ping <node id, 32 hex> (another node)");
+    else if (!(seq = ping_wait.sent(t, millis()))) snprintf(l, sizeof(l), "ping: wait, earlier pings are not answered yet");
+    else {
+        uint8_t m[mesh::PING_HEAD];
+        send_loc_unicast(t, m, mesh::ping_build_ask(seq, m, sizeof(m)), PKT_PING);
+        snprintf(l, sizeof(l), "ping seq=%u sent", (unsigned)seq);
+    }
+    g_con->println(l);
+}
+static void ping_tick() {
+    node_id_t to; uint16_t seq;
+    if (!ping_wait.expired(millis(), &to, &seq)) return;
+    char l[72]; char hx[33]; nid_hex(to, hx);
+    snprintf(l, sizeof(l), "[ping] %s seq=%u no answer", hx, (unsigned)seq);
+    g_con->println(l);
 }
 
 static void on_loc_rx(const uint8_t* buf, uint16_t len, const NetHeader& net, const LinkHeader& lh) {
@@ -2390,6 +2735,9 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
     // single-hop (src == the actual transmitter), so RSSI/SNR attribute correctly.
     // A forwarded DATA frame's src is the origin, not the relay that just sent it.
     float q = mesh::quality_from_rf(snr, rssi);
+#ifdef AGN_EVLOG
+    if (!bench_lost.is_zero() && type == PKT_BEACON && net.src == bench_lost) return;
+#endif
     if (router && type == PKT_BEACON) {
         mesh::Announce ann;              // cleared to empty by default
         const uint16_t base = HEADER_BYTES + sizeof(BeaconPayload);
@@ -2465,13 +2813,29 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
             // whoever is busy sending the ACK, so leave the slot free.
             if (lh.flags & LINK_FLAG_IS_ACK) txq_overheard(200);
             else if (lh.flags & LINK_FLAG_ACK_REQ) txq_overheard(txq_ack_hold_ms());
+            // A packet that waits here to be carried on or repeated is on a confirmed hop already.
+            if (!(lh.flags & LINK_FLAG_IS_ACK) && len >= HEADER_BYTES) blind_q.carried(net.src, net.pkt_id);
             return;
         }
     }
 
+#ifdef AGN_EVLOG
+    if (!bench_lost.is_zero() && link_from == bench_lost) return;
+#endif
+    if (router && !link_from.is_zero()) router->frame_heard(link_from, millis());
+
+    // A blind frame for another node. One for us goes on below like any other frame.
+    if ((lh.flags & LINK_FLAG_BLIND) && lh.next_hop == LINK_ADDR_BROADCAST && len >= HEADER_BYTES &&
+        !(net.dst == NODE_ID_BROADCAST) && !(net.dst == my_id) && !(net.src == my_id) &&
+        (type == PKT_DATA || type == PKT_LOC || type == PKT_TELEM || type == PKT_CONTROL || type == PKT_FW || type == PKT_PING)) {
+        blind_heard(buf, len, net, lh);
+        return;
+    }
+
     // A link-layer ACK addressed to us: clear the matching pending frame, done.
     if (lh.flags & LINK_FLAG_IS_ACK) {
-        arq.on_ack(lh.link_seq);
+        node_id_t by = {};
+        if (arq.on_ack(lh.link_seq, &by) && router) router->link_answered(by);
         txq_ack_seen(lh.link_seq);
         return;                          // ACKs are hop-local, never forwarded
     }
@@ -2502,6 +2866,10 @@ static void on_rx(const uint8_t* buf, uint16_t len, float rssi, float snr) {
     }
     if (type == PKT_FW) {
         on_fw_rx(buf, len, net, lh);
+        return;
+    }
+    if (type == PKT_PING) {
+        on_ping_rx(buf, len, net, lh);
         return;
     }
 
@@ -2829,7 +3197,9 @@ static void tunnel_emit(node_id_t src, const uint8_t* payload, uint16_t plen) {
 static void rns_host_send(const uint8_t* p, uint16_t n) {
     mesh::RnsDecision d = rns_edge.from_host(p, n, millis());
     if (d.action == mesh::RNS_UNICAST) { tunnel_send(d.node, p, n); return; }
-    if (d.action != mesh::RNS_FANOUT) return;               // DROP / NO_ROUTE: nowhere to send
+    // SEEK: the node of this destination is not known (yet, or any more). The packet goes out
+    // like an announce, to the nodes with a host, and the answer tells where it lives.
+    if (d.action != mesh::RNS_FANOUT && d.action != mesh::RNS_SEEK) return;   // DROP / NO_ROUTE: nowhere to send
     // Fan-out is queued, not sent: rns_fanout_tick() releases it under the airtime budget.
     // A repeat of a packet already offered is dropped; a newer announce for a destination
     // replaces the one still waiting. The host's own announces (hop count 0: not passed on
@@ -3232,12 +3602,17 @@ static void print_info() {
              radio.cad_enabled() ? "on" : "off",
              (unsigned long)radio.cad_busy_count(), (unsigned long)radio.cad_forced_count());
     Serial.println(l);
-    snprintf(l, sizeof(l), "arq acked=%lu dropped=%lu pending=%u rto=%lu-%lums  ackhold=%lums holds=%lu acked=%lu expired=%lu relaywait=%lu overheard=%lu",
-             (unsigned long)arq.acked_count(), (unsigned long)arq.dropped_count(), (unsigned)arq.pending_count(),
+    Serial.println(opt_line(l, sizeof(l)));
+    snprintf(l, sizeof(l), "arq acked=%lu dropped=%lu rerouted=%lu pending=%u rto=%lu-%lums  ackhold=%lums holds=%lu acked=%lu expired=%lu relaywait=%lu overheard=%lu",
+             (unsigned long)arq.acked_count(), (unsigned long)arq.dropped_count(), (unsigned long)diag_rerouted, (unsigned)arq.pending_count(),
              (unsigned long)(lora_airtime_ms(HEADER_BYTES) + txq_ack_hold_ms() + 300),
              (unsigned long)(lora_airtime_ms(255) + txq_ack_hold_ms() + 500),
              (unsigned long)txq_ack_hold_ms(), (unsigned long)txq_holds, (unsigned long)txq_hold_acked,
              (unsigned long)txq_hold_expired, (unsigned long)txq_relay_waits, (unsigned long)txq_overheard_n);
+    Serial.println(l);
+    snprintf(l, sizeof(l), "blind sent=%lu carried=%lu repeated=%lu stood=%lu dropped=%lu waiting=%u",
+             (unsigned long)blind_sent, (unsigned long)blind_carried, (unsigned long)blind_repeated,
+             (unsigned long)blind_q.stood_down(), (unsigned long)blind_dropped, (unsigned)blind_q.waiting());
     Serial.println(l);
     snprintf(l, sizeof(l), "pwr sleep=%s slept=%lu lowbatt=%u/%umV batt=%umV", pwr_sleep ? "on" : "off",
              (unsigned long)pwr_slept, (unsigned)pwr_cut_mv, (unsigned)pwr_resume_mv, (unsigned)batt_last_mv);
@@ -3258,8 +3633,32 @@ static void print_info() {
              (long)radio.last_ferr_hz(), (long)radio.min_ferr_hz(), (long)radio.max_ferr_hz(),
              radio.tcxo() ? "tcxo" : "xtal", (long)radio.trim_hz());
     Serial.println(dl);
-    snprintf(dl, sizeof(dl), "radio restarts=%lu lateirq=%lu", (unsigned long)radio.recover_count(), (unsigned long)radio.late_irq_count());
+    const char* amp = radio.amplifier();
+    snprintf(dl, sizeof(dl), "radio restarts=%lu lateirq=%lu txfail=%u quiet=%s holds=%lu dropped=%lu%s%s", (unsigned long)radio.recover_count(), (unsigned long)radio.late_irq_count(),
+             (unsigned)radio.tx_guard().fails(), radio.tx_guard().quiet() ? "yes" : "no", (unsigned long)radio.tx_guard().holds(),
+             (unsigned long)radio.tx_quiet_drops(), amp ? " amp=" : "", amp ? amp : "");
     Serial.println(dl);
+#if defined(AGN_BOARD_HELTEC_V4_ESP32S3) || defined(AGN_BOARD_HELTEC_V3_ESP32S3)
+    // Why this board last started. The chip keeps it; nothing is stored and nothing goes over the air.
+    { const char* w;
+      switch (esp_reset_reason()) {
+          case ESP_RST_POWERON:  w = "power on"; break;
+          case ESP_RST_SW:       w = "restart by the firmware"; break;   // a command, or the radio gave up
+          case ESP_RST_PANIC:    w = "crash"; break;
+          case ESP_RST_INT_WDT:
+          case ESP_RST_TASK_WDT:
+          case ESP_RST_WDT:      w = "hang (watchdog)"; break;
+          case ESP_RST_BROWNOUT: w = "supply voltage dropped"; break;
+          case ESP_RST_DEEPSLEEP: w = "woke from sleep"; break;
+          case ESP_RST_EXT:      w = "reset button"; break;
+          default:               w = nullptr; break;                    // newer causes, such as a reset over USB
+      }
+      if (w) snprintf(dl, sizeof(dl), "last start: %s", w);
+      else   snprintf(dl, sizeof(dl), "last start: other (%d)", (int)esp_reset_reason());
+      Serial.println(dl); }
+#endif
+    Serial.println(agc_line(dl, sizeof(dl)));
+    Serial.println(rxb_line(dl, sizeof(dl)));
 #ifdef AGN_VBAT_PIN
     if (batt_scale > 0.0f) {
         snprintf(l, sizeof(l), "batt mv=%u pct=%u", (unsigned)batt_last_mv,
@@ -3289,9 +3688,11 @@ static void print_info() {
         const mesh::Route* r = rt.at(i);
         if (!r->used) continue;
         char dsthx[33]; nid_hex(r->dst, dsthx); char viahx[33]; nid_hex(r->next_hop, viahx);
-        snprintf(l, sizeof(l), "  route dst=%s via=%s cost=%d hops=%u",
+        // seq: the destination's own count as this route carries it; on our own line, ours.
+        snprintf(l, sizeof(l), "  route dst=%s via=%s cost=%d hops=%u seq=%u",
                  dsthx, viahx,
-                 (int)(r->cost * 16), (unsigned)r->hops);
+                 (int)(r->cost * 16), (unsigned)r->hops,
+                 (unsigned)(r->dst == my_id ? router->seq() : r->seq));
         Serial.println(l);
     }
 }
@@ -3406,8 +3807,8 @@ static void handle_command(char* line) {
 #ifdef AGN_BLE
     } else if (!strcmp(cmd, "ble")) {        // ble | ble on | ble off | ble unbond
         char* a = strtok(nullptr, " ");
-        if (a && !strcmp(a, "on"))  { ble_start_adv(); cfg_save(); }
-        else if (a && !strcmp(a, "off")) { ble_stop_adv(); cfg_save(); }
+        if (a && !strcmp(a, "on"))  { ble_wanted = true; ble_start_adv(); cfg_save(); }
+        else if (a && !strcmp(a, "off")) { ble_wanted = false; ble_stop_adv(); cfg_save(); }
         else if (a && (!strcmp(a, "unbond") || !strcmp(a, "clear"))) {
             // Wipe stored bonds. Reflashing the app does NOT erase the InternalFS bond
             // store, so a node keeps stale keys after a phone deletes its pairing -> the
@@ -3418,18 +3819,18 @@ static void handle_command(char* line) {
             if (ble_advertising) ble_start_adv();  // restart clean advertising
             Serial.println("BLE bonds cleared — re-pair from the phone now");
         }
-        char m[120]; char myidhx[33]; nid_hex(my_id, myidhx);
+        char m[168]; char myidhx[33]; nid_hex(my_id, myidhx);
         char advnm[BLE_NAME_BUF]; ble_adv_name(advnm, sizeof(advnm));
         // Show the ACTUAL advertised name AND the full id (the id is the authoritative field
         // apps/webapps should parse — `id=<32hex>`; the adv name is a discovery filter only).
-        snprintf(m, sizeof(m), "BLE name=%s id=%s advertising=%d connected=%d PIN=%s",
-                 advnm, myidhx, (int)ble_advertising, (int)ble_connected, ble_pin);
+        snprintf(m, sizeof(m), "BLE name=%s id=%s advertising=%d connected=%d PIN=%s saved=%s",
+                 advnm, myidhx, (int)ble_advertising, (int)ble_connected, ble_pin, ble_wanted ? "on" : "off");
         Serial.println(m);
     } else if (!strcmp(cmd, "blepin")) {     // blepin | blepin random | blepin <6 digits>
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "random")) ble_gen_pin();
         else if (a && strlen(a) == 6) { strncpy(ble_pin, a, 6); ble_pin[6] = 0; }
-        if (ble_advertising) ble_start_adv();   // re-apply for the next pairing
+        if (ble_wanted) ble_start_adv();        // re-apply for the next pairing
         cfg_save();                             // persist the new PIN across reboots
         char m[40]; snprintf(m, sizeof(m), "BLE PIN=%s (saved)", ble_pin); Serial.println(m);
     } else if (!strcmp(cmd, "bletest")) {    // bletest <size> [count] — notify-hop soak, zero RF
@@ -3517,6 +3918,9 @@ static void handle_command(char* line) {
         static uint8_t d[mesh::FWX_CHUNK]; uint8_t m[3 + mesh::FWX_CHUNK];
         node_id_t dst = a ? parse_id(a) : node_id_t{};
         uint16_t n = h ? hex_decode(h, d, sizeof(d)) : 0;
+        // The hex must be the whole argument: a line damaged on its way in (input lost while
+        // the loop was busy, two lines joined) must not go out as a chunk of the right length.
+        if (h && strlen(h) != (size_t)2 * n) n = 0;
         if (dst.is_zero() || !c || !n) { Serial.println("usage: fwsend <node id> <chunk> <hex>"); return; }
         if (txq_count > 0 || arq.pending_count() > 0) { Serial.println("busy"); return; }   // one at a time
         uint16_t idx = (uint16_t)strtoul(c, nullptr, 10);
@@ -3534,6 +3938,22 @@ static void handle_command(char* line) {
     } else if (!strcmp(cmd, "fw")) {           // firmware update: status, staging, install
         fw_console(strtok(nullptr, " "));
 #endif
+    } else if (!strcmp(cmd, "erase")) {        // erase all: as new, for a node that changes hands or misbehaves
+        char* a = strtok(nullptr, " ");
+        if (!a || strcmp(a, "all")) {
+            Serial.println("usage: erase all   (forgets every setting, the node's identity and its Bluetooth pairings, then restarts as a new node)");
+        } else {
+            Serial.println("erasing all: settings, identity, pairings. Restarting as a new node");
+            Serial.flush(); delay(200);
+            InternalFS.begin();
+            bool ok = InternalFS.format();
+            Serial.println(ok ? "erased" : "erase FAILED: nothing is certain, flash again with an erase");
+            Serial.flush(); delay(200);
+#if defined(ESP32)
+            nvs_flash_deinit(); nvs_flash_erase();   // Bluetooth pairings are kept there
+#endif
+            node_reboot();                     // at once: nothing may be saved again from memory
+        }
     } else if (!strcmp(cmd, "reboot")) {
         Serial.println("rebooting"); reboot_at = millis() + 500;
     } else if (!strcmp(cmd, "name")) {         // name | name <friendly text> | name clear
@@ -3589,13 +4009,10 @@ static void handle_command(char* line) {
         if (a && !strcmp(a, "cal")) {
             char* v = strtok(nullptr, " ");
             uint32_t mv = v ? strtoul(v, nullptr, 10) : 0;
-            if (mv < 1000 || mv > 6000 || raw == 0) {
+            if (!batt_calibrate(mv)) {
                 Serial.println("usage: batt cal <measured_mV>  (1000..6000, from a real meter)");
                 return;
             }
-            batt_scale = (float)mv / (float)raw;
-            batt_cfg_save();
-            batt_refresh();
         }
         char l[88];
         if (batt_scale > 0.0f) {
@@ -3607,6 +4024,11 @@ static void handle_command(char* line) {
             snprintf(l, sizeof(l), "batt raw=%u UNCALIBRATED — batt cal <measured_mV>", (unsigned)raw);
         }
         Serial.println(l);
+#ifdef AGN_BOARD_GENERIC_PROMICRO_NRF52840
+        // The chip's own supply input: the battery itself if the board feeds it there, whatever its resistors.
+        snprintf(l, sizeof(l), "[batt] chip supply %u mV", (unsigned)(analogReadVDDHDIV5() * 5 * 3600 / 4096));
+        Serial.println(l);
+#endif
 #endif
     } else if (!strcmp(cmd, "pub")) {          // pub — this node's own pubkey + id (provisioning)
         char idhx[33]; nid_hex(my_id, idhx);
@@ -3674,9 +4096,14 @@ static void handle_command(char* line) {
             Serial.println(l); Serial.flush();
         }
         evlog_n = 0;
+    } else if (!strcmp(cmd, "linkloss")) {     // linkloss [hexid] — bench: this neighbour is suddenly out of range
+        char* a = strtok(nullptr, " ");
+        bench_lost = a ? parse_id(a) : node_id_t{};
+        Serial.println(a ? "linkloss on" : "linkloss off");
     } else if (!strcmp(cmd, "radiofault")) {   // radiofault irq | radiofault chip — bench: lose an interrupt / reset the chip
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "irq")) radio.test_lose_irq(); else if (a && !strcmp(a, "chip")) radio.test_reset_chip();
+        else if (a && !strcmp(a, "stuck")) { char* n = strtok(nullptr, " "); radio.test_stuck_tx(n ? (uint8_t)atoi(n) : 1); }
         Serial.println("radiofault done");
     } else if (!strcmp(cmd, "sardrop")) {      // sardrop <n> — bench: drop fragment 1 of the next n transfers
         char* a = strtok(nullptr, " ");
@@ -3696,9 +4123,10 @@ static void handle_command(char* line) {
         uint32_t now = millis();
         uint16_t nb = rns_edge.dump_bindings(bv, mesh::RNS_BINDINGS_CAP, now);
         char l[144];
-        snprintf(l, sizeof(l), "[rns] mode=%s bindings=%u local=%u links=%u reverse=%u",
+        snprintf(l, sizeof(l), "[rns] mode=%s bindings=%u local=%u links=%u reverse=%u sought=%lu found=%lu",
                  kiss_auto() ? "auto" : "off", (unsigned)nb, (unsigned)rns_edge.local_count(),
-                 (unsigned)rns_edge.link_count(now), (unsigned)rns_edge.reverse_count(now));
+                 (unsigned)rns_edge.link_count(now), (unsigned)rns_edge.reverse_count(now),
+                 (unsigned long)rns_edge.sought(), (unsigned long)rns_edge.found());
         Serial.println(l);
         snprintf(l, sizeof(l), "[rns] fanout hosts=%u queued=%u credit=%ldms sent=%lu copies=%lu dup=%lu replaced=%lu lost=%lu",
                  (unsigned)rns_targets.host_count(now), (unsigned)rns_fanout.queued(), (long)rns_fanout.credit_ms(now),
@@ -3749,6 +4177,8 @@ static void handle_command(char* line) {
         uint8_t q[17];   // v2 query = [kind:1][target:16]; the old q[8] silently failed to build
         uint16_t n = mesh::telem_build_query(t, q, sizeof(q));
         if (n) { send_loc_flood(q, n, DEFAULT_TTL, PKT_TELEM); Serial.println("status query sent"); }
+    } else if (!strcmp(cmd, "ping")) {         // ping <node id> — the route there and back, hop by hop
+        ping_command(strtok(nullptr, " "));
     } else if (!strcmp(cmd, "battdump")) {     // last-known battery for every node (cached)
         mesh::TelemCache::View v[mesh::TELEM_CACHE_CAP];
         uint16_t n = telem_cache.snapshot(v, mesh::TELEM_CACHE_CAP, millis());
@@ -3786,6 +4216,20 @@ static void handle_command(char* line) {
                 Serial.println(l);
             }
         }
+    } else if (!strcmp(cmd, "agc")) {          // agc [on|off|reset]: receiver reset, and the noise it hears
+        char* a = strtok(nullptr, " ");
+        if (a && !strcmp(a, "on"))  radio.set_agc_reset(true);
+        if (a && !strcmp(a, "off")) radio.set_agc_reset(false);
+        if (a && !strcmp(a, "reset")) { radio.agc_reset_soon(); Serial.println("agc: reset as soon as the radio is idle"); return; }
+        char m[80]; Serial.println(agc_line(m, sizeof(m)));
+    } else if (!strcmp(cmd, "rxboost")) {      // rxboost [on|off|default]: the radio chip's boosted receive gain
+        char* a = strtok(nullptr, " ");
+#if !defined(AGN_RADIO_SX1276)
+        const bool on = a && !strcmp(a, "on"), off = a && !strcmp(a, "off"), def = a && !strcmp(a, "default");
+        if (a && !on && !off && !def) { Serial.println("usage: rxboost [on|off|default]"); return; }
+        if (a) rxb_set(def ? 2 : on ? 1 : 0);
+#endif
+        char m[80]; Serial.println(rxb_line(m, sizeof(m)));
     } else if (!strcmp(cmd, "cad")) {          // cad [on|off] — CSMA listen-before-talk
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "on"))  radio.set_cad(true);
@@ -3859,11 +4303,25 @@ static void handle_command(char* line) {
     } else if (!strcmp(cmd, "help")) {
         Serial.println("send <id> <msg> | block/unblock <id> | info | sbegin <len> <crc> | sdata <hex> | xfer <id> | dump | tunnel");
         Serial.println("rf [show] | rf <freq|bw|sf|cr|power|sync|preamble> <val> | rf apply | rf revert | rf default");
+        Serial.println("agc [on|off|reset]   (receiver reset every 5 min; noise in dBm)");
+        Serial.println("rxboost [on|off|default]   (the radio chip's boosted receive gain; saved)");
+        for (uint8_t i = 0; i < N_SETTINGS; i++) if (SETTINGS[i].help) Serial.println(SETTINGS[i].help);
         Serial.println("cad [on|off]   (CSMA listen-before-talk; counters in `info`)");
-        Serial.println("register <idhex> | resolve <idhex> | dirdump | nbrdump | batt [cal <mV>] | net [beacon <s>|auto] | loc [<cell>|off] | trace [on|off] | status <id> | battdump | kiss [<id>|off] | pub | anndump | ctrlkey [<64hex>|clear] | ctrlsend <hex>");
+        Serial.println("register <idhex> | resolve <idhex> | dirdump | nbrdump | batt [cal <mV>] | net [beacon <s>|auto] | loc [<cell>|off] | trace [on|off] | status <id> | ping [<id>] | battdump | kiss [<id>|off] | pub | anndump | ctrlkey [<64hex>|clear] | ctrlsend <hex>");
 #ifdef AGN_BLE
         Serial.println("ble [on|off|unbond] | blepin [random|<6 digits>] | bletest <size> [count]");
 #endif
+    } else if (const mesh::Setting* st = mesh::setting_by_name(SETTINGS, N_SETTINGS, cmd)) {
+        // A setting with no command of its own above: `<name>` shows it, `<name> <value>` sets it,
+        // through the same check as a signed command (settings.h).
+        char* a = strtok(nullptr, " ");
+        uint8_t v[mesh::SET_VALUE_BYTES];
+        char m[96];
+        if (!st->help) { Serial.print("unknown cmd: "); Serial.println(cmd); return; }
+        if (a && st->key == mesh::CTRL_SET_RELAY && !strcmp(a, "auto")) { relay_cfg = RELAY_AUTO; relay_refresh(); opt_save(); a = nullptr; }
+        if (a && !(mesh::setting_from_text(*st, a, v) && mesh::setting_apply(st, v))) { Serial.print("usage: "); Serial.println(st->help); return; }
+        if (st->key == mesh::CTRL_SET_RELAY || st->key == mesh::CTRL_SET_DUTY) Serial.println(opt_line(m, sizeof(m)));
+        else if (st->now) { snprintf(m, sizeof(m), "%s %ld", st->name, (long)st->now()); Serial.println(m); }
     } else {
         Serial.print("unknown cmd: "); Serial.println(cmd);
     }
@@ -4355,6 +4813,8 @@ void setup() {
     RadioCfg rfcfg = rf_load();   // persisted PHY, or compile-time defaults on first boot
     rfcfg.power_dbm = radio_real_power(rfcfg.power_dbm);
     trim_load();
+    rxb_load();
+    opt_load();
     rf_work = rfcfg;              // staging copy starts from what's actually applied
     rf_print(rfcfg, "active");
     int16_t st = radio.begin(on_rx, rfcfg);
@@ -4382,6 +4842,7 @@ void setup() {
             }
         }
     }
+    if (radio.amplifier()) { Serial.print("[radio] amplifier "); Serial.println(radio.amplifier()); }
     Serial.println("radio up, listening...");
     Serial.println("commands: send <hexid> <msg> | block <hexid> | unblock <hexid> | info | help");
     next_beacon_ms = millis() + 2000 + (uint32_t)random(0, 4000);   // say hello soon after boot
@@ -4499,7 +4960,10 @@ static void agn_loop_once() {
     //    waiting for the ~10 s beacon cadence.
     static uint32_t next_hb_ms = 0;
     static uint32_t next_batt_ms = 0;
-    if ((int32_t)(millis() - next_batt_ms) >= 0) {   // ~60 s cached battery read
+    // ~60 s cached battery read. Not while the radio transmits: the amplifier pulls the battery
+    // down for that moment (0.8 V seen on a 30 dBm module), and the node would report the dip
+    // as its level, and count it towards the low-battery cut-off. It waits for the frame to end.
+    if ((int32_t)(millis() - next_batt_ms) >= 0 && !radio.busy()) {
         batt_refresh();
         next_batt_ms = millis() + 60000;
         // Three low readings a minute apart, the first of them possibly at boot: a node
@@ -4559,10 +5023,17 @@ static void agn_loop_once() {
     { static uint32_t seen = 0;
       if (radio.recover_count() != seen) {
           seen = radio.recover_count();
-          char l[80]; snprintf(l, sizeof(l), "[radio] stopped answering: set up again (%lu since boot)%s",
-                               (unsigned long)seen, radio.recover_failed() ? ", FAILED" : "");
+          char l[200]; snprintf(l, sizeof(l), "[radio] stopped answering: set up again (%lu since boot)%s  why: %s",
+                               (unsigned long)seen, radio.recover_failed() ? ", FAILED" : "", radio.recover_why());
           Serial.println(l);
           if (radio.recover_failed() >= 6) node_reboot();     // half a minute without a radio
+          static uint32_t held = 0;
+          if (radio.tx_guard().holds() != held) {
+              held = radio.tx_guard().holds();
+              snprintf(l, sizeof(l), "[radio] %u transmissions in a row did not end: keeping quiet for %lu s, then one try",
+                       (unsigned)radio.tx_guard().fails(), (unsigned long)(radio.tx_guard().pause_ms() / 1000));
+              Serial.println(l);
+          }
       } }
 #ifdef AGN_EVLOG
     { static uint32_t seen = 0;          // 'S' = the frame handed over at the last 'T' is now on air
@@ -4588,7 +5059,10 @@ static void agn_loop_once() {
 
     // 4) Hop-by-hop ARQ: retransmit unacked frames / give up after the retry limit.
     if ((int32_t)(millis() - next_arq_ms) >= 0) {
-        arq.tick(millis(), arq_resend, nullptr);
+        arq.tick(millis(), arq_resend, nullptr, arq_failed);
+        relay_refresh();                 // by role, and the role follows Bluetooth and RNode mode
+        blind_tick();
+        ping_tick();
         next_arq_ms = millis() + ARQ_TICK_MS;
     }
 
@@ -4617,7 +5091,7 @@ static void agn_loop_once() {
     // soon), then every ~6 h with jitter — 4 tiny floods/day (plan §6).
     if (next_batt_flood_ms == 0) next_batt_flood_ms = millis() + 120000;
     if (cell_changed) { cell_changed = false; cell_flood = true; next_batt_flood_ms = millis() + 3000; }
-    if ((batt_scale > 0.0f || my_cell || cell_flood) && (int32_t)(millis() - next_batt_flood_ms) >= 0) {
+    if ((batt_last_mv || my_cell || cell_flood) && (int32_t)(millis() - next_batt_flood_ms) >= 0) {
         cell_flood = false;
         telem_flood_batt();
         next_batt_flood_ms = millis() + TELEM_BATT_PERIOD_MS + (uint32_t)random(0, 1800000);

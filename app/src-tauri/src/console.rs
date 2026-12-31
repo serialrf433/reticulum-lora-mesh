@@ -4,7 +4,7 @@
 //! does not know are skipped: beacons, heartbeats and Bluetooth counters are printed in
 //! between the answers at any time.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A node as it describes itself in `info` and `rf`.
 #[derive(Serialize, Default, Debug, Clone, PartialEq)]
@@ -32,6 +32,10 @@ pub struct NodeInfo {
     pub sleep: Option<bool>,
     /// Low-battery cut-off and resume, mV; (0, 0) = off
     pub lowbatt: Option<(u32, u32)>,
+    /// Relays for others; transmit limit in percent; boosted receive gain (firmware 0.26.0 on)
+    pub relay: Option<bool>,
+    pub duty: Option<u32>,
+    pub rxboost: Option<bool>,
     /// How often the radio chip had to be restarted since the node started
     pub radio_restarts: Option<u32>,
     /// Packets given up on after all retries, since the node started
@@ -50,9 +54,23 @@ pub struct Neighbor {
     /// How well it hears this node, 0..100; None while unknown (the neighbour has not
     /// reported us, or stopped)
     pub q_tx: Option<i32>,
-    /// Signal of its last frame heard here; None on firmware that does not print it
+    /// Signal of its last announce heard here; None on firmware that does not print it
     pub rssi: Option<i32>,
     pub snr: Option<i32>,
+    /// How old that signal reading is, in seconds. A node keeps the reading of the last
+    /// announce while beacons keep the neighbour alive, so it can be minutes old. Known only
+    /// for the gateway (its `nbrdump`); None for a status reply, which does not carry it.
+    pub age_s: Option<u32>,
+}
+
+/// A signal reading older than this is not a measurement of now: shown as old, and kept out
+/// of the history and of the noise estimate. Two rounds of the gateway's `info`.
+pub const SIGNAL_OLD_S: u32 = 120;
+
+impl Neighbor {
+    pub fn signal_old(&self) -> bool {
+        self.age_s.is_some_and(|a| a > SIGNAL_OLD_S)
+    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -102,6 +120,7 @@ fn is_id(s: &str) -> bool {
 /// None when no `node` line was found.
 pub fn parse(text: &str) -> Option<NodeInfo> {
     let mut n = NodeInfo::default();
+    let mut ages: Vec<(String, u32)> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r');
         let t = line.trim_start();
@@ -132,6 +151,14 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
                 let mut p = v.trim_end_matches("mV").split('/');
                 Some((p.next()?.parse().ok()?, p.next()?.parse().ok()?))
             });
+        } else if let Some(rest) = t.strip_prefix("relay ") {
+            // `relay on|off refused=N  duty N% [(no limit)] waits=N`
+            n.relay = match rest.split_whitespace().next() { Some("on") => Some(true), Some("off") => Some(false), _ => None };
+            n.duty = rest.split_whitespace().skip_while(|w| *w != "duty").nth(1)
+                .and_then(|w| w.trim_end_matches('%').parse().ok()).filter(|d| (1..=100).contains(d));
+        } else if let Some(rest) = t.strip_prefix("rxboost ") {
+            // `rxboost on|off  (this board's default: …)`; a chip without it says `rxboost: this radio chip has none`
+            n.rxboost = match rest.split_whitespace().next() { Some("on") => Some(true), Some("off") => Some(false), _ => None };
         } else if t.starts_with("radio restarts=") {
             n.radio_restarts = num(t, "restarts");
         } else if t.starts_with("rx noise=") {
@@ -145,6 +172,12 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
             n.batt_note = Some("battery reading not calibrated".into());
         } else if t.starts_with("batt: no VBAT") {
             n.batt_note = Some("this board cannot measure its battery".into());
+        } else if let Some(rest) = t.strip_prefix("[nbrs] ") {
+            // `nbrdump`: `[nbrs] <id> age=12s rssi=-8 snr=12`, the age of the reading `info` prints
+            let id = rest.split_whitespace().next().unwrap_or("");
+            if let (true, Some(age)) = (is_id(id), kv(t, "age").and_then(|a| a.trim_end_matches('s').parse().ok())) {
+                ages.push((id.to_ascii_uppercase(), age));
+            }
         } else if let Some(rest) = t.strip_prefix("nbr ") {
             // `info`'s form has "(x100)"; nbrdump prints a different `nbr` line for the
             // neighbours' own reports, which is not this node's view.
@@ -162,6 +195,7 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
                 q_tx: (q_tx >= 0).then_some(q_tx),
                 rssi: num(t, "rssi"),
                 snr: num(t, "snr"),
+                age_s: None,
             });
         } else if t.starts_with("route dst=") {
             if let (Some(dst), Some(via), Some(cost), Some(hops)) =
@@ -183,6 +217,9 @@ pub fn parse(text: &str) -> Option<NodeInfo> {
             }
         }
     }
+    for x in &mut n.nbrs {
+        x.age_s = ages.iter().find(|(id, _)| *id == x.id).map(|(_, a)| *a);
+    }
     (!n.id.is_empty()).then_some(n)
 }
 
@@ -202,9 +239,15 @@ pub struct Settings {
     /// Beacon interval, s; 0 = automatic
     pub beacon_s: Option<u32>,
     pub sleep: Option<bool>,
+    /// Passes on frames for other nodes (from firmware 0.26.0, as the two below)
+    pub relay: Option<bool>,
+    /// Transmit limit, percent of the time; 100 = none
+    pub duty: Option<u32>,
+    /// The radio chip's boosted receive gain; None also on a chip without it
+    pub rxboost: Option<bool>,
 }
 
-/// `[set] <id> lowbatt=3300/3600|off beacon=120|auto sleep=0|1`
+/// `[set] <id> lowbatt=3300/3600|off beacon=120|auto sleep=0|1 [board=…] [noise=…] [relay=0|1 duty=<percent>] [rxboost=0|1]`
 fn parse_set(t: &str) -> Settings {
     Settings {
         lowbatt: kv(t, "lowbatt").and_then(|v| {
@@ -214,6 +257,9 @@ fn parse_set(t: &str) -> Settings {
         }),
         beacon_s: kv(t, "beacon").and_then(|v| if v == "auto" { Some(0) } else { v.parse().ok() }),
         sleep: kv(t, "sleep").map(|v| v == "1"),
+        relay: kv(t, "relay").map(|v| v == "1"),
+        duty: kv(t, "duty").and_then(|v| v.parse().ok()).filter(|d| (1..=100).contains(d)),
+        rxboost: kv(t, "rxboost").map(|v| v == "1"),
     }
 }
 
@@ -277,8 +323,57 @@ pub enum Local {
     Refused(String),
 }
 
+/// One hop of a ping: the node that received the frame, and how it heard it
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PingHop {
+    /// The first 8 hex digits of the node id
+    pub id8: String,
+    pub rssi: i32,
+    pub snr: i32,
+    /// The frame reached this node as a blind frame (a hop that works one way)
+    pub blind: bool,
+}
+
+/// What the gateway node printed for a ping it sent: the answer, or that none came
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ping {
+    pub id: String,
+    pub seq: u32,
+    /// Round trip in ms; None = no answer
+    pub ms: Option<u32>,
+    pub out: Vec<PingHop>,
+    pub back: Vec<PingHop>,
+}
+
+/// "AABBCCDD/-97/-4,EEFF0011/-71/9b" or "-"
+fn ping_way(t: &str) -> Option<Vec<PingHop>> {
+    if t == "-" {
+        return Some(Vec::new());
+    }
+    t.split(',')
+        .map(|h| {
+            let (h, blind) = h.strip_suffix('b').map_or((h, false), |h| (h, true));
+            let mut p = h.split('/');
+            let id8 = p.next().filter(|i| i.len() == 8 && i.bytes().all(|b| b.is_ascii_hexdigit()))?.to_ascii_uppercase();
+            let (rssi, snr) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+            p.next().is_none().then_some(PingHop { id8, rssi, snr, blind })
+        })
+        .collect()
+}
+
+/// `[ping] <id> seq=N ms=T out=… back=…` or `[ping] <id> seq=N no answer`
+fn parse_ping(rest: &str) -> Option<Ping> {
+    let id = rest.split_whitespace().next().filter(|i| is_id(i))?.to_ascii_uppercase();
+    let seq = num(rest, "seq")?;
+    if rest.ends_with(" no answer") {
+        return Some(Ping { id, seq, ms: None, out: Vec::new(), back: Vec::new() });
+    }
+    Some(Ping { id, seq, ms: Some(num(rest, "ms")?), out: ping_way(kv(rest, "out")?)?, back: ping_way(kv(rest, "back")?)? })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Ping(Ping),
     Status(RemoteStatus),
     Batt(BattReport),
     Ann(Ann),
@@ -317,6 +412,7 @@ impl Stream {
                             q_tx: (q_tx >= 0).then_some(q_tx),
                             rssi: num(t, "rssi"),
                             snr: num(t, "snr"),
+                            age_s: None,
                         });
                     }
                     return out;
@@ -379,6 +475,8 @@ impl Stream {
                 nbrs: Vec::new(),
                 id,
             });
+        } else if let Some(rest) = t.strip_prefix("[ping] ") {
+            out.extend(parse_ping(rest).map(Event::Ping));
         } else if let Some(rest) = t.strip_prefix("[ann] ") {
             let id = rest.split_whitespace().next().unwrap_or("");
             if is_id(id) {
@@ -440,6 +538,33 @@ mod tests {
     const V074: &str = include_str!("../tests/fixtures/info_old_v074.txt");
 
     #[test]
+    fn a_ping_answer_gives_both_ways() {
+        let id = "B03EF63A3E429A2C5D7448B3E23C0693";
+        let mut st = Stream::default();
+        let ev = st.line(&format!("[ping] {id} seq=7 ms=1840 out=e30baa52/-97/-4b,B03EF63A/-71/9 back=C7576F3E/-60/11"));
+        let hop = |id8: &str, rssi, snr, blind| PingHop { id8: id8.into(), rssi, snr, blind };
+        assert_eq!(
+            ev,
+            vec![Event::Ping(Ping {
+                id: id.into(),
+                seq: 7,
+                ms: Some(1840),
+                out: vec![hop("E30BAA52", -97, -4, true), hop("B03EF63A", -71, 9, false)],
+                back: vec![hop("C7576F3E", -60, 11, false)],
+            })]
+        );
+        // a direct neighbour that answers: one entry each way; and a way with none listed
+        let ev = st.line(&format!("[ping] {id} seq=8 ms=310 out=- back=-"));
+        assert_eq!(ev, vec![Event::Ping(Ping { id: id.into(), seq: 8, ms: Some(310), out: vec![], back: vec![] })]);
+        let ev = st.line(&format!("[ping] {id} seq=9 no answer"));
+        assert_eq!(ev, vec![Event::Ping(Ping { id: id.into(), seq: 9, ms: None, out: vec![], back: vec![] })]);
+        // not taken: a cut line, a hop that is not three parts, what the command itself prints
+        for bad in [format!("[ping] {id} seq=7 ms=1840 out=E30BAA52/-97"), format!("[ping] {id} seq=7 ms=12 out=E30BAA52/-97/-4/1 back=-"), "ping seq=3 sent".to_string(), "ping got=4 answered=4".to_string()] {
+            assert_eq!(st.line(&bad), vec![], "{bad}");
+        }
+    }
+
+    #[test]
     fn companion_on_current_firmware() {
         let n = parse(V082).unwrap();
         assert_eq!(n.id, "C7576F3E691459B3A1AC92F784C42F17");
@@ -458,7 +583,7 @@ mod tests {
         assert_eq!(n.nbrs.len(), 3);
         assert_eq!(
             n.nbrs[1],
-            Neighbor { id: "A36F6EE3739D431AC7967CBE6702FD0B".into(), q_rx: 100, q_tx: Some(100), rssi: Some(-55), snr: Some(11) }
+            Neighbor { id: "A36F6EE3739D431AC7967CBE6702FD0B".into(), q_rx: 100, q_tx: Some(100), rssi: Some(-55), snr: Some(11), age_s: None }
         );
         assert_eq!(n.routes_to.len(), 6);
         assert_eq!(n.routes_to[3].hops, 11);
@@ -489,6 +614,8 @@ mod tests {
                  [blocked] 3B48E8AD5DA138D6DCB1038046AAA9F5\r\n\
                  [loc] 7308974151B9520E48135B7AFA0623D4 cell=89c25a4\r\n\
                  pwr sleep=on slept=12 lowbatt=3300/3450mV batt=3700mV\r\n\
+                 relay off refused=3  duty 25% waits=1\r\n\
+                 rxboost off  (this board's default: on)\r\n\
                    nbr 3B48E8AD5DA138D6DCB1038046AAA9F5  q_rx=100 q_tx=-100 (x100)  myAlias=250 theirAlias=218\r\n\
                  [nbrs] 3B48E8AD5DA138D6DCB1038046AAA9F5 age=3s rssi=-8 snr=12 batt=95%\r\n\
                    nbr 0558031D77264158D2CA4C64D8828AB4 q_rx=99 alias=13\r\n\
@@ -499,6 +626,7 @@ mod tests {
         assert_eq!(n.cell.as_deref(), Some("89c25a4"));
         assert_eq!(n.lowbatt, Some((3300, 3450)));
         assert_eq!(n.sleep, Some(true));
+        assert_eq!((n.relay, n.duty, n.rxboost), (Some(false), Some(25), Some(false)));
         assert_eq!(n.nbrs.len(), 1, "nbrdump's report lines are not this node's neighbours");
         assert_eq!(n.nbrs[0].q_tx, None);
         assert_eq!(n.nbrs[0].rssi, None);
@@ -524,7 +652,7 @@ mod tests {
             "[loc] 182EE698E679FC9A46DF08DF42DBC271 cell=none",
             "[set] 182EE698E679FC9A46DF08DF42DBC271 lowbatt=3300/3600 beacon=auto sleep=1 board=generic-promicro-nrf52840 noise=-86",
             "[status] 182EE698E679FC9A46DF08DF42DBC271 fw=0.19.0-6-g1 up=3min sf=7 pwr=22 batt=? role=repeater ble=0 name=MagMountNode",
-            "[set] 3B48E8AD5DA138D6DCB1038046AAA9F5 lowbatt=off beacon=120 sleep=0",
+            "[set] 3B48E8AD5DA138D6DCB1038046AAA9F5 lowbatt=off beacon=120 sleep=0 relay=0 duty=25 rxboost=1",
             "[status] 3B48E8AD5DA138D6DCB1038046AAA9F5 fw=0.19.0-6-g1 up=3min sf=7 pwr=22 batt=? role=repeater ble=0 name=SeeedProDev",
             "[status] 0558031D77264158D2CA4C64D8828AB4 fw=0.18.0 up=3min sf=7 pwr=22 batt=? role=repeater ble=0 name=Old",
         ] {
@@ -534,8 +662,8 @@ mod tests {
         let s: Vec<_> = ev.into_iter().filter_map(|e| if let Event::Status(s) = e { Some(s) } else { None }).collect();
         assert_eq!(s.len(), 3);
         assert_eq!(s[0].name.as_deref(), Some("MagMountNode"));
-        assert_eq!(s[0].settings, Some(Settings { lowbatt: Some((3300, 3600)), beacon_s: Some(0), sleep: Some(true) }));
-        assert_eq!(s[1].settings, Some(Settings { lowbatt: Some((0, 0)), beacon_s: Some(120), sleep: Some(false) }));
+        assert_eq!(s[0].settings, Some(Settings { lowbatt: Some((3300, 3600)), beacon_s: Some(0), sleep: Some(true), ..Default::default() }));
+        assert_eq!(s[1].settings, Some(Settings { lowbatt: Some((0, 0)), beacon_s: Some(120), sleep: Some(false), relay: Some(false), duty: Some(25), rxboost: Some(true) }));
         assert_eq!(s[0].board.as_deref(), Some("generic-promicro-nrf52840"));
         assert_eq!((s[0].noise_dbm, s[1].noise_dbm), (Some(-86), None));
         assert_eq!(parse("node 0558031D77264158D2CA4C64D8828AB4  name=x\nrx noise=-113 agc=on resets=2 took=31ms\n").unwrap().noise_dbm, Some(-113));
@@ -623,4 +751,21 @@ mod tests {
         assert!(matches!(st.line("[ctrl] REJECTED verdict=3")[0], Event::Local(Local::Refused(_))));
         assert!(st.line("[ctrl] BLOCK ttl expired -> unblocked 182EE698E679FC9A46DF08DF42DBC271").is_empty());
     }
+    #[test]
+    fn nbrdump_gives_the_age_of_each_signal_reading() {
+        let t = "node 7308974151B9520E48135B7AFA0623D4  neighbors=2 routes=3 blocked=0  role=companion  name=gw\r\n\
+                   nbr 3B48E8AD5DA138D6DCB1038046AAA9F5  q_rx=100 q_tx=100 (x100)  myAlias=250 theirAlias=218 rssi=-84 snr=8\r\n\
+                   nbr 0558031D77264158D2CA4C64D8828AB4  q_rx=99 q_tx=98 (x100)  myAlias=13 theirAlias=14 rssi=-40 snr=11\r\n\
+                 [nbrs] 3B48E8AD5DA138D6DCB1038046AAA9F5 age=312s rssi=-84 snr=8 batt=95%\r\n\
+                   nbr 0558031D77264158D2CA4C64D8828AB4 q_rx=99 alias=13\r\n\
+                 [nbrs] 0558031D77264158D2CA4C64D8828AB4 age=7s rssi=-40 snr=11\r\n";
+        let n = parse(t).unwrap();
+        assert_eq!(n.nbrs.len(), 2);
+        assert_eq!((n.nbrs[0].age_s, n.nbrs[0].signal_old()), (Some(312), true));
+        assert_eq!((n.nbrs[1].age_s, n.nbrs[1].signal_old()), (Some(7), false));
+        // without nbrdump the age is unknown, and an unknown age is not called old
+        let n = parse(&t.lines().filter(|l| !l.contains("[nbrs]")).collect::<Vec<_>>().join("\n")).unwrap();
+        assert_eq!((n.nbrs[0].age_s, n.nbrs[0].signal_old()), (None, false));
+    }
+
 }

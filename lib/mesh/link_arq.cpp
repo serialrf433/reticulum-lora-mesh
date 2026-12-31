@@ -41,10 +41,11 @@ bool LinkArq::on_sent(uint8_t link_seq, uint32_t now_ms, uint32_t timeout_ms) {
     return false;
 }
 
-bool LinkArq::on_ack(uint8_t link_seq) {
+bool LinkArq::on_ack(uint8_t link_seq, node_id_t* from) {
     for (uint8_t i = 0; i < ARQ_MAX_PENDING; i++) {
         if (slots_[i].used && slots_[i].seq == link_seq) {
             slots_[i].used = false;
+            if (from) *from = slots_[i].next_hop;
             acked_++;
             return true;
         }
@@ -52,7 +53,7 @@ bool LinkArq::on_ack(uint8_t link_seq) {
     return false;  // unknown/duplicate ACK
 }
 
-uint8_t LinkArq::tick(uint32_t now_ms, ArqResendFn fn, void* ctx) {
+uint8_t LinkArq::tick(uint32_t now_ms, ArqResendFn fn, void* ctx, ArqFailFn fail) {
     uint8_t dropped_now = 0;
     for (uint8_t i = 0; i < ARQ_MAX_PENDING; i++) {
         Pending& p = slots_[i];
@@ -63,6 +64,7 @@ uint8_t LinkArq::tick(uint32_t now_ms, ArqResendFn fn, void* ctx) {
             p.used = false;       // out of retries — give up
             dropped_++;
             dropped_now++;
+            if (fail) fail(ctx, p.next_hop, p.frame, p.len);
             continue;
         }
         p.next_tx_ms = now_ms + p.timeout_ms;

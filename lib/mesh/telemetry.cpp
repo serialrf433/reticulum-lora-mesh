@@ -19,15 +19,15 @@ uint16_t telem_build_query(node_id_t target, uint8_t* out, uint16_t cap) {
     return 17;
 }
 
-// Bytes after the neighbour list: the cell, the settings after it, and the board.
-static uint16_t reply_tail(uint32_t cell, bool with_settings) {
-    if (with_settings) return CELL_BYTES + TELEM_SETTINGS_BYTES + TELEM_BOARD_BYTES;
+// Bytes after the neighbour list: the cell, the settings after it, the board, the noise and the settings list.
+static uint16_t reply_tail(uint32_t cell, bool with_settings, uint8_t list_len = 0) {
+    if (with_settings) return (uint16_t)(CELL_BYTES + TELEM_SETTINGS_BYTES + TELEM_BOARD_BYTES + TELEM_NOISE_BYTES + list_len);
     return cell_ok(cell) ? CELL_BYTES : 0;
 }
 
 uint8_t telem_reply_room(const char* fw, const char* name, uint32_t cell, uint16_t cap,
-                         bool with_settings) {
-    uint16_t fixed = 12 + reply_tail(cell, with_settings);
+                         bool with_settings, uint8_t list_len) {
+    uint16_t fixed = 12 + reply_tail(cell, with_settings, list_len);
     for (uint8_t i = 0; fw && fw[i] && i < TELEM_FW_MAX; i++) fixed++;
     for (uint8_t i = 0; name && name[i] && i < TELEM_NAME_MAX; i++) fixed++;
     if (cap < fixed) return 0;
@@ -55,7 +55,7 @@ uint16_t telem_build_reply(uint16_t mv, uint8_t pct_plus1, uint16_t uptime_min,
     while (name && name[name_len] && name_len < TELEM_NAME_MAX) name_len++;
     if (n_nbrs > TELEM_NBR_MAX) n_nbrs = TELEM_NBR_MAX;
     uint16_t need = (uint16_t)(10 + fw_len + 1 + name_len + 1 + n_nbrs * 21 +
-                               reply_tail(cell, set != nullptr));
+                               reply_tail(cell, set != nullptr, set && set->list ? set->list_len : 0));
     if (cap < need) return 0;
     uint8_t* p = out;
     *p++ = TELEM_REPLY;
@@ -84,6 +84,8 @@ uint16_t telem_build_reply(uint16_t mv, uint8_t pct_plus1, uint16_t uptime_min,
         put_u16(p, set->beacon_s); p += 2;
         *p++ = set->sleep ? 1 : 0;
         *p++ = set->board;
+        *p++ = (uint8_t)set->noise;
+        if (set->list && set->list_len) memcpy(p, set->list, set->list_len);
     } else if (cell_ok(cell)) {
         cell_write(p, cell);
     }
@@ -136,7 +138,15 @@ bool telem_parse(const uint8_t* msg, uint16_t len, TelemMsg* out) {
                     out->resume_mv = get_u16(p); p += 2;
                     out->beacon_s  = get_u16(p); p += 2;
                     out->sleep     = (*p++ & 1) != 0;
-                    if ((uint16_t)(p - msg) + TELEM_BOARD_BYTES <= len) out->board = *p;
+                    if ((uint16_t)(p - msg) + TELEM_BOARD_BYTES <= len) out->board = *p++;
+                    if ((uint16_t)(p - msg) + TELEM_NOISE_BYTES <= len) {
+                        out->noise = (int8_t)*p++;
+                        // what is left is the settings list, when it is one
+                        const uint16_t left = (uint16_t)(len - (uint16_t)(p - msg));
+                        if (left && left <= SET_LIST_MAX && settings_list_ok(p, left)) {
+                            memcpy(out->list, p, left); out->list_len = (uint8_t)left;
+                        }
+                    }
                 }
             }
             return true;

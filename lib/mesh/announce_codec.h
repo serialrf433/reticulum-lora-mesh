@@ -12,10 +12,16 @@
 //
 // On-wire layout (immediately follows BeaconPayload in the beacon):
 //   u8  rep_byte    bit7 = HAS_CAPS, bits0..6 = n_reports (0..MAX_NEIGHBORS)
-//   u8  n_routes
+//   u8  rt_byte     bit7 = HAS_SEQ (always set), bits0..6 = n_routes (0..MAX_ROUTES)
 //   u16 caps        present IFF HAS_CAPS (little-endian, mesh::Capability bits)
+//   u16 seq         the sender's own count (Announce::seq)
 //   n_reports × { id[16], u8 q_q, u8 alias }
-//   n_routes  × { id[16] dst, id[16] next_hop, u16 cost_q, u8 hops }
+//   n_routes  × { id[16] dst, u16 seq, u16 cost_q, u8 hops }
+//
+// HAS_SEQ marks the format with sequence numbers (0.27). Firmware before it sent routes as
+// { dst, next_hop, cost_q, hops } and no counts. The two do not mix: an older decoder reads
+// rt_byte >= 0x80 as more routes than its table holds and rejects the announce, and this one
+// rejects an announce without the bit. Either side then still sees the beacon, but no routes.
 //
 // The HAS_CAPS bit makes the capability field self-describing rather than a
 // flag-day break (Task 2). A capability-aware node always sets it (advertising
@@ -32,15 +38,17 @@
 namespace mesh {
 
 constexpr uint16_t ANNOUNCE_REPORT_BYTES = 18;  // id[16] + u8 + u8 (id, q, alias)
-constexpr uint16_t ANNOUNCE_ROUTE_BYTES  = 35;  // id[16] + id[16] + u16 + u8
+constexpr uint16_t ANNOUNCE_ROUTE_BYTES  = 21;  // id[16] + u16 + u16 + u8 (dst, seq, cost, hops)
 constexpr uint16_t ANNOUNCE_HDR_BYTES    = 2;   // rep_byte + n_routes (caps extra)
 constexpr uint16_t ANNOUNCE_CAPS_BYTES   = 2;   // the optional u16 caps field
 constexpr uint8_t  ANNOUNCE_HAS_CAPS     = 0x80;// bit7 of rep_byte: caps field present
+constexpr uint16_t ANNOUNCE_SEQ_BYTES    = 2;   // the sender's own count
+constexpr uint8_t  ANNOUNCE_HAS_SEQ      = 0x80;// bit7 of rt_byte: the format with sequence numbers
 
 // Serialise `a` into `buf` (capacity `cap`). Reports are written first, then as
 // many routes as still fit — so a too-small buffer degrades gracefully rather than
 // failing (the count bytes reflect what was actually written). Returns the number
-// of bytes written, or 0 if not even the 2-byte header fits.
+// of bytes written, or 0 if not even the header fits.
 uint16_t announce_serialize(const Announce& a, uint8_t* buf, uint16_t cap);
 
 // Parse an announce from `buf`/`len` into `out`. Bounds-checked against the buffer
