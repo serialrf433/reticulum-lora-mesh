@@ -142,6 +142,7 @@ public:
     // Bench: provoke the faults. Lose the next interrupt; or reset the chip behind our back.
     void test_lose_irq()   { skip_irq_ = true; }
     void test_reset_chip() { radio_.reset(); }
+    void test_stuck_tx(uint8_t n) { stuck_tx_ = n; }   // the next n transmissions never end
 #endif
     uint32_t tx_start_ms() const { return tx_start_ms_; }            // when the last frame went on air
     uint32_t tx_starts() const { return tx_starts_; }
@@ -248,6 +249,7 @@ private:
     int16_t  last_err_ = 0;          // the last command the chip refused
 #ifdef AGN_EVLOG
     static volatile bool skip_irq_;
+    uint8_t stuck_tx_ = 0;
 #endif
     bool     rx_defer_ = false;      // holding a scan because a frame is arriving
     uint32_t rx_defer_t0_ = 0;

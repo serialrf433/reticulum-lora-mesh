@@ -4100,6 +4100,7 @@ static void handle_command(char* line) {
     } else if (!strcmp(cmd, "radiofault")) {   // radiofault irq | radiofault chip — bench: lose an interrupt / reset the chip
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "irq")) radio.test_lose_irq(); else if (a && !strcmp(a, "chip")) radio.test_reset_chip();
+        else if (a && !strcmp(a, "stuck")) { char* n = strtok(nullptr, " "); radio.test_stuck_tx(n ? (uint8_t)atoi(n) : 1); }
         Serial.println("radiofault done");
     } else if (!strcmp(cmd, "sardrop")) {      // sardrop <n> — bench: drop fragment 1 of the next n transfers
         char* a = strtok(nullptr, " ");

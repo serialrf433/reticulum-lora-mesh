@@ -437,6 +437,9 @@ void RadioHal::start_pending_tx() {
     }
     state_ = TX;
     op_start_ms_ = tx_start_ms_ = millis(); tx_starts_++;
+#ifdef AGN_EVLOG
+    if (stuck_tx_) { stuck_tx_--; radio_.reset(); }   // bench: the chip forgets the frame, no end is signalled
+#endif
 }
 
 bool RadioHal::poll() {
