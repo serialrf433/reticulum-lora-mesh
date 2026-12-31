@@ -56,6 +56,8 @@ export class Mesh {
       this.say(`relay ${this.relay === false ? 'off' : 'on'} refused=0  duty ${d}%${d >= 100 ? ' (no limit)' : ''} waits=0`); }
     else if (c === 'rxboost') { if (this.noBoost) return this.say('rxboost: this radio chip has none');
       if (a) this.rxboost = a === 'default' ? true : a === 'on'; this.say(`rxboost ${this.rxboost === false ? 'off' : 'on'}  (this board's default: on)`); }
+    else if (c === 'erase') { if (this.old) return this.say('unknown cmd: erase'); if (a !== 'all') return this.say('usage: erase all');
+      this.say('erasing all: settings, identity, pairings. Restarting as a new node', 'erased'); this.name = ''; this.relay = undefined; this.duty = 100; this.kiss = this.kissSaved = false; this.erased = true; }
     else if (c === 'loc') { if (a) this.loc = a; this.say('loc ' + (this.loc || 'off')); }
     else if (c === 'kiss') { if (a === 'auto') { this.kiss = this.kissSaved = true;      // from here on USB text is ignored
         this.say('KISS ON (persisted): USB is now an RNode, RNS packets routed by destination.', 'Exit: KISS cmd 0xFF (runtime), or `kiss off` over BLE console.'); }

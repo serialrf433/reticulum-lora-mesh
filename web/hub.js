@@ -257,6 +257,7 @@ function act(what, line, re, after){
     say('', what+'…'); const t = await askSure(line, re);
     if (t===null) { if (provConnected) say('bad', '✗ '+what+': '+NO_ANSWER); }
     else if (/^usage/.test(t)) say('bad', '✗ '+what+': the node refused the value ('+t+')');
+    else if (/FAILED/.test(t)) say('bad', '✗ '+what+': '+t);
     else if (/^unknown cmd/.test(t)) say('bad', '✗ '+what+": this node's firmware does not have it yet. Update the firmware.");
     else say('ok', '✓ '+(after ? after(t) : what+': '+t));
     return t; }); }
@@ -521,6 +522,12 @@ const LOC_BAD = 'Enter latitude and longitude, as in 37.82, -122.48';
 $('loc_set').onclick=()=>{ if(!needConn())return; const c=locCell($('loc_in').value); if(!c){ say('bad','✗ '+LOC_BAD); return; }
   act('Saving the location','loc '+c,/^loc [0-9A-Z]{6}$|^unknown cmd: loc/,t=>/^unknown/.test(t)?'This firmware has no location yet: update it':'Location saved: cell '+t.slice(4)); };
 $('loc_off').onclick=()=>{ if(needConn()) act('Removing the location','loc off',/^loc off|^unknown cmd: loc/,()=>'No location set'); };
+// Erase: the node answers `erased` and restarts at once, as a new node
+$('eraseNode').onclick=async()=>{ if(!needConn())return;
+  if(!confirm('Erase '+($('provName').textContent||'this node')+'?\n\nEvery setting, its pairings and its controller key are gone, and it gets a new node id. This cannot be undone.')) return;
+  const t = await act('Erasing the node','erase all',/^erased$|^erase FAILED|^usage: erase|^unknown cmd: erase/,
+    t=>/^erased/.test(t) ? 'Erased. The node restarts as a new node: connect again to set it up.' : t);
+  if (t && /^erased/.test(t)) { pausedNodes.delete(provNodeId); setTimeout(()=>{ if(provConnected) provDisconnect(); }, 1500); } };
 $('rebootNode').onclick=()=>{ if(!needConn())return; prov.send('reboot'); pausedNodes.delete(provNodeId); plog('node is restarting; reconnect in a few seconds');
   setTimeout(async()=>{ await provDisconnect(); say('warn','The node is restarting. Connect again in a few seconds.'); }, 800); };
 // console
