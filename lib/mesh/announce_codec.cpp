@@ -53,7 +53,7 @@ uint16_t announce_serialize(const Announce& a, uint8_t* buf, uint16_t cap) {
     // false when re-serializing one decoded from a legacy frame, which keeps
     // decode->encode a faithful round-trip.
     const bool has_caps = a.has_caps;
-    const uint16_t hdr = ANNOUNCE_HDR_BYTES + (has_caps ? ANNOUNCE_CAPS_BYTES : 0);
+    const uint16_t hdr = ANNOUNCE_HDR_BYTES + (has_caps ? ANNOUNCE_CAPS_BYTES : 0) + ANNOUNCE_SEQ_BYTES;
     if (cap < hdr) return 0;
 
     uint16_t off = hdr;                 // reserve header (counts [+ caps])
@@ -69,15 +69,16 @@ uint16_t announce_serialize(const Announce& a, uint8_t* buf, uint16_t cap) {
     for (uint8_t i = 0; i < a.n_routes; i++) {
         if (off + ANNOUNCE_ROUTE_BYTES > cap) break;
         nid_write(buf + off, a.routes[i].dst);      off += 16;
-        nid_write(buf + off, a.routes[i].next_hop); off += 16;
+        put_u16(buf + off, a.routes[i].seq);      off += 2;
         put_u16(buf + off, cost_to_u16(a.routes[i].cost)); off += 2;
         put_u8 (buf + off, a.routes[i].hops);     off += 1;
         n_routes++;
     }
 
     put_u8(buf + 0, (uint8_t)(n_reports | (has_caps ? ANNOUNCE_HAS_CAPS : 0)));
-    put_u8(buf + 1, n_routes);
+    put_u8(buf + 1, (uint8_t)(n_routes | ANNOUNCE_HAS_SEQ));
     if (has_caps) put_u16(buf + 2, a.caps);
+    put_u16(buf + hdr - ANNOUNCE_SEQ_BYTES, a.seq);
     return off;
 }
 
@@ -88,7 +89,9 @@ bool announce_deserialize(const uint8_t* buf, uint16_t len, Announce& out) {
     uint8_t  rep_byte = get_u8(buf + 0);
     bool     has_caps = (rep_byte & ANNOUNCE_HAS_CAPS) != 0;
     uint8_t  n_reports = rep_byte & (uint8_t)~ANNOUNCE_HAS_CAPS;   // low 7 bits
-    uint8_t  n_routes  = get_u8(buf + 1);
+    uint8_t  rt_byte   = get_u8(buf + 1);
+    if (!(rt_byte & ANNOUNCE_HAS_SEQ)) return false;              // the format before sequence numbers
+    uint8_t  n_routes  = rt_byte & (uint8_t)~ANNOUNCE_HAS_SEQ;
 
     // Reject counts that can't fit our fixed arrays (untrusted radio input).
     // Note: a LEGACY decoder (no HAS_CAPS support) would see rep_byte >= 0x80 as
@@ -96,7 +99,7 @@ bool announce_deserialize(const uint8_t* buf, uint16_t len, Announce& out) {
     // rejection of a caps announce by an old node.
     if (n_reports > MAX_NEIGHBORS || n_routes > MAX_ROUTES) return false;
 
-    uint16_t hdr = ANNOUNCE_HDR_BYTES + (has_caps ? ANNOUNCE_CAPS_BYTES : 0);
+    uint16_t hdr = ANNOUNCE_HDR_BYTES + (has_caps ? ANNOUNCE_CAPS_BYTES : 0) + ANNOUNCE_SEQ_BYTES;
 
     // Reject buffers too short for the declared payload.
     uint32_t need = (uint32_t)hdr
@@ -106,6 +109,8 @@ bool announce_deserialize(const uint8_t* buf, uint16_t len, Announce& out) {
 
     out.has_caps = has_caps;
     out.caps = has_caps ? get_u16(buf + 2) : 0;   // unknown bits kept verbatim, ignored by callers
+    out.seq = get_u16(buf + hdr - ANNOUNCE_SEQ_BYTES);
+    out.has_seq = true;
 
     uint16_t off = hdr;
     for (uint8_t i = 0; i < n_reports; i++) {
@@ -117,7 +122,7 @@ bool announce_deserialize(const uint8_t* buf, uint16_t len, Announce& out) {
 
     for (uint8_t i = 0; i < n_routes; i++) {
         out.routes[i].dst      = nid_read(buf + off); off += 16;
-        out.routes[i].next_hop = nid_read(buf + off); off += 16;
+        out.routes[i].seq      = get_u16(buf + off); off += 2;
         out.routes[i].cost     = u16_to_cost(get_u16(buf + off)); off += 2;
         out.routes[i].hops     = get_u8(buf + off); off += 1;
     }
@@ -129,7 +134,7 @@ uint16_t announce_body_len(const Announce& a) {
     // Mirrors the on-wire body: the caps field is present unless this announce
     // was decoded from a legacy (no-caps) frame. Built announces default
     // has_caps = true, so their serialized length matches.
-    return (uint16_t)(ANNOUNCE_HDR_BYTES + (a.has_caps ? ANNOUNCE_CAPS_BYTES : 0)
+    return (uint16_t)(ANNOUNCE_HDR_BYTES + (a.has_caps ? ANNOUNCE_CAPS_BYTES : 0) + ANNOUNCE_SEQ_BYTES
                     + (uint16_t)a.n_reports * ANNOUNCE_REPORT_BYTES
                     + (uint16_t)a.n_routes  * ANNOUNCE_ROUTE_BYTES);
 }

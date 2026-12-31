@@ -1210,9 +1210,9 @@ static uint32_t beacon_jitter_ms()   { return beacon_period_ms() / 4; }
 // Miss ~6 beacons (incl. jitter) before declaring a neighbour dead; routes ride
 // the same horizon. At the old fixed numbers (10 s / 90 s) this is unchanged.
 static uint32_t neighbor_timeout_ms() { uint32_t t = beacon_period_ms() * 9; return t < 90000 ? 90000 : t; }
-// A beacon carries about two routes, in rotation, so a route learned from a neighbour is
+// A beacon carries about three routes, in rotation, so a route learned from a neighbour is
 // refreshed once per pass through that neighbour's table, not every beacon. Three times
-// the neighbour timeout (27 beacon periods) covers a table of some 25 routes with margin
+// the neighbour timeout (27 beacon periods) covers a table of some 35 routes with margin
 // for lost beacons. Routes through a neighbour that goes silent still go at once, with it.
 static uint32_t route_timeout_ms()    { return neighbor_timeout_ms() * 3; }
 
@@ -1638,7 +1638,8 @@ static void send_beacon() {
     if (router) {
         // Split the room between reports and routes (Router::reports_for). Both lists
         // rotate from beacon to beacon.
-        const uint16_t room = (uint16_t)(ann_cap - mesh::ANNOUNCE_HDR_BYTES - mesh::ANNOUNCE_CAPS_BYTES);
+        const uint16_t room = (uint16_t)(ann_cap - mesh::ANNOUNCE_HDR_BYTES - mesh::ANNOUNCE_CAPS_BYTES
+                                         - mesh::ANNOUNCE_SEQ_BYTES);
         const uint16_t mr = router->reports_for(room);
         uint16_t nb = router->neighbors().count(); if (nb > mr) nb = mr;
         uint8_t  rf = (uint8_t)((room - nb * mesh::ANNOUNCE_REPORT_BYTES) / mesh::ANNOUNCE_ROUTE_BYTES);
@@ -3687,9 +3688,11 @@ static void print_info() {
         const mesh::Route* r = rt.at(i);
         if (!r->used) continue;
         char dsthx[33]; nid_hex(r->dst, dsthx); char viahx[33]; nid_hex(r->next_hop, viahx);
-        snprintf(l, sizeof(l), "  route dst=%s via=%s cost=%d hops=%u",
+        // seq: the destination's own count as this route carries it; on our own line, ours.
+        snprintf(l, sizeof(l), "  route dst=%s via=%s cost=%d hops=%u seq=%u",
                  dsthx, viahx,
-                 (int)(r->cost * 16), (unsigned)r->hops);
+                 (int)(r->cost * 16), (unsigned)r->hops,
+                 (unsigned)(r->dst == my_id ? router->seq() : r->seq));
         Serial.println(l);
     }
 }
