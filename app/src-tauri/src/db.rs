@@ -33,6 +33,8 @@ pub fn open(path: &Path) -> Result<Connection, String> {
            id TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, ts INTEGER NOT NULL);
          -- nodes the operator took off the list, and when; their history is kept
          CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY, ts INTEGER NOT NULL);
+         -- nodes the operator removed for good, and when: back on the list when heard again
+         CREATE TABLE IF NOT EXISTS forgotten (id TEXT PRIMARY KEY, ts INTEGER NOT NULL);
          -- nodes the operator called mobile (1) or fixed (0); others go by their board (`alerts.rs`)
          CREATE TABLE IF NOT EXISTS mobile (id TEXT PRIMARY KEY, mobile INTEGER NOT NULL);
          -- troubles told to the operator (`alerts.rs`); id '' = the gateway connection
@@ -148,6 +150,24 @@ pub fn removed(c: &Connection) -> Result<std::collections::BTreeMap<String, u64>
     let mut q = c.prepare("SELECT id, ts FROM removed").map_err(|e| e.to_string())?;
     let rows = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))).map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// The nodes removed until they are heard again, and when
+pub fn forgotten(c: &Connection) -> Result<std::collections::BTreeMap<String, u64>, String> {
+    let mut q = c.prepare("SELECT id, ts FROM forgotten").map_err(|e| e.to_string())?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// Remove a node until it is heard again, or (`forget` false) end that
+pub fn set_forgotten(c: &Connection, id: &str, forget: bool, ts: u64) -> Result<(), String> {
+    if forget {
+        c.execute("INSERT OR REPLACE INTO forgotten (id,ts) VALUES (?1,?2)", params![id, ts as i64])
+    } else {
+        c.execute("DELETE FROM forgotten WHERE id = ?1", params![id])
+    }
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Take a node off the list, or (`remove` false) put it back

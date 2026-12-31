@@ -102,6 +102,7 @@ impl Watch {
         // removed nodes and alerts turned off: closed without a word
         self.active.retain(|(id, kind), _| {
             !s.removed.contains_key(id)
+                && !s.forgotten.contains_key(id)
                 && match kind.as_str() {
                     SILENT => cfg.alert_silent && !mobile.contains(id),
                     BATT => cfg.alert_batt,

@@ -302,6 +302,10 @@ function marking(el) {
 // Boards with their own messenger: a person uses them directly, nothing connects to them.
 const OWN_APP = ['lilygo-tdeck-esp32s3'];
 const roleName = (role, board) => OWN_APP.includes(board) ? 'Companion' : role === 'companion' ? 'Companion' : role === 'repeater' ? 'Repeater' : '';
+// Whether the node passes on traffic for others. Firmware before 0.26.0 does not say: it always does.
+const repeats = (s) => !s || !s.fw ? null : s.settings && s.settings.relay != null ? s.settings.relay : true;
+const roleLine = (s) => { const r = roleName(s.role, s.board), rp = repeats(s);
+  return r ? r + (rp == null ? '' : rp ? ' (repeating)' : ' (non-repeating)') : ''; };
 
 let busy = false;
 function setBusy(b) { busy = b; document.querySelectorAll('aside button').forEach((x) => x.disabled = b); }
@@ -512,21 +516,22 @@ function aclTag(v) {
   return '<span class="tag muted">identity not verified</span>';
 }
 
-// Nodes taken off the list, each with a way back
+// Hidden nodes, each with a way back
 function removedLine() {
   const ids = Object.keys(gw && gw.removed || {});
-  return ids.length ? `<p class="note" id="removed" style="padding:0 10px">Removed: ${ids.map((id) => `${label(id)} <button class="link" data-back="${esc(id)}">show again</button>`).join(' · ')}</p>` : '';
+  return ids.length ? `<p class="note" id="removed" style="padding:0 10px">Hidden: ${ids.map((id) => `${label(id)} <button class="link" data-back="${esc(id)}">show again</button>`).join(' · ')}</p>` : '';
 }
 function bindRemoved(el) { el.querySelectorAll('button[data-back]').forEach((b) => b.onclick = () => removeNode(b.dataset.back, false)); }
-async function removeNode(id, remove) {
-  try { await invoke('node_remove', { id, remove }); gw = await invoke('gateway_state'); }
+// remove false: show a hidden node again. forget: off the list only until it is heard again.
+async function removeNode(id, remove, forget = false) {
+  try { await invoke('node_remove', forget ? { id, remove, forget } : { id, remove }); gw = await invoke('gateway_state'); }
   catch (e) { const m = $('#rmmsg'); if (m) { m.textContent = String(e); m.classList.add('err'); } return; }
   if (remove && selected === id) selected = null;
   setKey = null; render();
 }
 const removeHtml = (v) => gw.running && v.is_gateway ? '' : `<h2>Remove</h2>
-  <p><button id="rmnode" class="danger">Remove this node from the list</button></p>
-  <p class="note" id="rmmsg">Only in this app: the node itself is not changed. The app stops asking it for its status and stops keeping a power you set here. You can show it again below the list.</p>`;
+  <p><button id="hidenode">Hide this node</button> <button id="rmnode" class="danger">Remove this node</button></p>
+  <p class="note" id="rmmsg">Only in this app: the node itself is not changed, and its saved history is kept. <b>Hide</b>: it stays off the list until you show it again below the list. <b>Remove</b>: it is gone from the list, and comes back by itself when it is heard again, for example when it is switched on (not in the first 15 minutes). Either way the app stops asking it for its status and stops keeping a power you set here.</p>`;
 
 function renderNetTable() {
   fwVersion();   // asks at most every 5 minutes
@@ -551,7 +556,7 @@ function renderNetTable() {
         : behind === null && !fwVer && gwFw && s.fw && fwShort(s.fw) !== fwShort(gwFw) ? '<div><span class="tag warn" style="margin:0">differs</span></div>' : '';
       const busyTag = v.pending ? '<span class="tag">sending…</span>' : '';
       return `<tr class="click${selected === v.id ? ' sel' : ''}" data-id="${esc(v.id)}">
-        <td>${label(v.id)}${aclTag(v)}${busyTag}<div class="sub">${roleName(s.role, s.board)}${v.hops != null && !v.is_gateway ? ` · ${v.hops} hop${v.hops === 1 ? '' : 's'}` : ''}</div></td>
+        <td>${label(v.id)}${aclTag(v)}${busyTag}<div class="sub">${roleLine(s)}${v.hops != null && !v.is_gateway ? `${roleLine(s) ? ' - ' : ''}${v.hops} hop${v.hops === 1 ? '' : 's'}` : ''}</div></td>
         <td class="n">${batteryCell(v)}</td>
         <td class="n">${uptime(s.up_min)}${s.up_min != null && s.up_min < 60 ? '<div><span class="tag warn" style="margin:0">restarted</span></div>' : ''}</td>
         <td class="n" title="${esc(s.fw || '')}">${esc(fwShort(s.fw) || '—')}${fwTag}</td>
@@ -600,7 +605,7 @@ function renderDetail() {
     <div class="id muted">${esc(v.id)}</div>
     ${outcomeBanner(v)}
     <dl class="facts">
-      <dt>Role</dt><dd>${OWN_APP.includes(s.board) ? 'Companion · its own messenger' : `${roleName(s.role, s.board) || '—'}${s.ble != null ? ` · Bluetooth ${s.ble ? 'on' : 'off'}` : ''}`}</dd>
+      <dt>Role</dt><dd>${OWN_APP.includes(s.board) ? `Companion${repeats(s) == null ? '' : repeats(s) ? ' (repeating)' : ' (non-repeating)'} · its own messenger` : `${roleLine(s) || '—'}${s.ble != null ? ` · Bluetooth ${s.ble ? 'on' : 'off'}` : ''}`}</dd>
       <dt>Battery</dt><dd>${batteryCell(v)}</dd>
       <dt>Up for</dt><dd>${uptime(s.up_min)}</dd>
       <dt>Firmware</dt><dd>${esc(s.fw || '—')}</dd>
@@ -622,8 +627,9 @@ function renderDetail() {
   if (key !== setKey || !$('#settings')) {
     el.innerHTML = `<div id="dinfo">${info}</div><div id="pingbox"></div>${graphsHtml(v)}<div id="settings">${settingsHtml(v)}</div>${removeHtml(v)}`;
     setKey = key; bindSettings(v); bindGraphs();
+    const hd = $('#hidenode'); if (hd) hd.onclick = () => removeNode(v.id, true);
     const rm = $('#rmnode'); if (rm) rm.onclick = () => {
-      if (rm.dataset.armed) { removeNode(v.id, true); return; }
+      if (rm.dataset.armed) { removeNode(v.id, true, true); return; }
       const t = rm.textContent; rm.dataset.armed = '1'; rm.textContent = 'Click again to remove it';
       setTimeout(() => { delete rm.dataset.armed; rm.textContent = t; }, 4000);
     };
@@ -862,7 +868,7 @@ function renderRead() {
     <div class="id muted">${esc(n.id)}</div>
     <div class="note">Read over ${esc(nodeVia)} in ${(nodeRead.millis / 1000).toFixed(1)} s</div>
     <dl class="facts">
-      <dt>Role</dt><dd>${OWN_APP.includes(n.board) ? 'Companion: it has its own messenger, nothing connects to it' : n.role === 'companion' ? 'Companion: a phone or computer can connect' : n.role === 'repeater' ? 'Repeater' : 'not reported by this firmware'}</dd>
+      <dt>Role</dt><dd>${OWN_APP.includes(n.board) ? 'Companion: it has its own messenger, nothing connects to it' : n.role === 'companion' ? 'Companion: a phone or computer can connect' : n.role === 'repeater' ? 'Repeater' : 'not reported by this firmware'}${n.relay == null ? '' : n.relay ? ' · repeating' : ' · non-repeating'}</dd>
       <dt>Battery</dt><dd>${n.batt_mv ? volts(n.batt_mv) + (n.batt_pct != null ? ` · ${n.batt_pct}%` : '') : `<span class="muted">${esc(n.batt_note || 'not measured')}</span>`}</dd>
       <dt>Firmware</dt><dd>${esc(n.fw || '?')} <span class="sub">${esc(n.built || '')}</span></dd>
       ${n.board ? `<dt>Board</dt><dd>${esc(boardLabel(n.board))}</dd>` : ''}

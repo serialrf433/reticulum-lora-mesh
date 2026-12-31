@@ -282,13 +282,27 @@ const tests = {
     assert.deepEqual(await calls('node_approve'), [{ id: NEW, allow: true }, { id: FAR, allow: true }]);
     await emit(withNode(FAR, { acl: 'allowed_id' })); assert.match(await text('#leftbd'), /approved by id/); await press('Stop approving this node'); assert.equal((await calls('node_approve'))[2].allow, false);
   },
-  async 'a node can be removed, in two clicks, and shown again'() {
+  async 'the list says whether a node repeats, beside its role and hops'() {
+    const set = relay => F.settings({ relay, duty: 100, rxboost: true });
+    await fresh({ snap: withNode(NEAR, { hops: 2, status: F.status({ id: NEAR, fw: '0.26.1', role: 'companion', settings: set(false) }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion \(non-repeating\) - 2 hops/);
+    await pickNode(NEAR); assert.match(await text('#dinfo'), /Role Companion \(non-repeating\)/);
+    await fresh({ snap: withNode(NEAR, { hops: 1, status: F.status({ id: NEAR, fw: '0.26.1', role: 'companion', settings: set(true) }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion \(repeating\) - 1 hop/);
+    // firmware before 0.26.0 does not say, and always repeats
+    await fresh({ snap: withNode(NEAR, { hops: 1, status: F.status({ id: NEAR, fw: '0.20.0', role: 'repeater' }) }) });
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Repeater \(repeating\) - 1 hop/);
+  },
+  async 'a node can be hidden and shown again, or removed in two clicks'() {
     for (const snap of [F.mesh(), { ...F.mesh({ key_pub: null }), running: false, gateway: null }]) {
+      await fresh({ snap }); await pickNode(OLD); await click('#hidenode'); assert.deepEqual(await calls('node_remove'), [{ id: OLD, remove: true }]);
+      assert.doesNotMatch(await text('#leftbd table'), /Barn/); assert.match(await text('#removed'), /Hidden: Barn/); assert.ok(!await seen('#rmnode'));
+      await press('show again'); assert.match(await text('#leftbd table'), /Barn/); assert.ok(!await seen('#removed'));
+      // removed: gone without a line below the list; the native side brings it back when it is heard
       await fresh({ snap }); await pickNode(OLD); await click('#rmnode'); assert.deepEqual(await calls('node_remove'), []); assert.match(await text('#rmnode'), /Click again/);
       await emit(snap); assert.match(await text('#rmnode'), /Click again/, 'a fresh report must not undo the first click');
-      await click('#rmnode'); assert.deepEqual(await calls('node_remove'), [{ id: OLD, remove: true }]);
-      assert.doesNotMatch(await text('#leftbd table'), /Barn/); assert.match(await text('#removed'), /Removed: Barn/); assert.ok(!await seen('#rmnode'));
-      await press('show again'); assert.match(await text('#leftbd table'), /Barn/); assert.ok(!await seen('#removed'));
+      await click('#rmnode'); assert.deepEqual(await calls('node_remove'), [{ id: OLD, remove: true, forget: true }]);
+      assert.doesNotMatch(await text('#leftbd table'), /Barn/); assert.ok(!await seen('#removed')); assert.ok(!await seen('#rmnode'));
     }
     await fresh(); await pickNode(GW); assert.ok(!await seen('#rmnode'), 'the gateway in use cannot be removed');
     await fresh({ fail: { node_remove: 'A firmware update to this node is running' } }); await pickNode(NEAR); await click('#rmnode'); await click('#rmnode'); assert.match(await text('#rmmsg'), /update to this node/); assert.match(await text('#leftbd table'), /Ridge/);
@@ -360,7 +374,7 @@ const tests = {
     assert.match(await text('#readbd'), /Role Companion: it has its own messenger/); assert.ok(!await seen('#su-role')); assert.match(await text('#setup'), /none to set: this board has its own messenger/);
     await type('#su-name', 'Pocket'); await click('#su-go'); assert.deepEqual(await calls('node_setup'), [{ port: 'COM7', plan: { name: 'Pocket', role: '', trust: true } }]);
     await fresh({ snap: withNode(NEAR, { status: F.status({ id: NEAR, name: 'Deck', board: 'lilygo-tdeck-esp32s3', role: 'repeater' }) }) });
-    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion/); await pickNode(NEAR); assert.match(await text('#dinfo'), /Role Companion · its own messenger/);
+    assert.match(await text(`#leftbd tr[data-id="${NEAR}"]`), /Companion/); await pickNode(NEAR); assert.match(await text('#dinfo'), /Role Companion \(repeating\) · its own messenger/);
     assert.match(await text(`#leftbd tr[data-id="${OLD}"]`), /Repeater/, 'other boards as they report');
   },
   // ---- the app's settings ----
