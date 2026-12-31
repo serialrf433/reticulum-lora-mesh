@@ -214,7 +214,7 @@ jobs:
         run: for f in web/fw/*.app.bin; do cp "$f" "web/fw/agn-$(basename "$f")"; done
 
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: web            # site root = web/, so index.html (the landing) is at the root and ./fw/ is same-origin
       # The deploy step looks the artifact up by name; asked within a second or two of the
