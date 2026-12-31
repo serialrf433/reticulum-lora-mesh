@@ -46,6 +46,9 @@
 // compiled in (radio config is not BLE-specific). fs_compat.h gives us the same
 // InternalFS/File surface on nRF52 (Adafruit LittleFS) and ESP32 (core LittleFS).
 #include "fs_compat.h"
+#if defined(ESP32)
+#include <nvs_flash.h>
+#endif
 #include "ble_name.h"
 #include "boot_ids.h"
 #include "fwxfer.h"
@@ -3924,6 +3927,22 @@ static void handle_command(char* line) {
     } else if (!strcmp(cmd, "fw")) {           // firmware update: status, staging, install
         fw_console(strtok(nullptr, " "));
 #endif
+    } else if (!strcmp(cmd, "erase")) {        // erase all: as new, for a node that changes hands or misbehaves
+        char* a = strtok(nullptr, " ");
+        if (!a || strcmp(a, "all")) {
+            Serial.println("usage: erase all   (forgets every setting, the node's identity and its Bluetooth pairings, then restarts as a new node)");
+        } else {
+            Serial.println("erasing all: settings, identity, pairings. Restarting as a new node");
+            Serial.flush(); delay(200);
+            InternalFS.begin();
+            bool ok = InternalFS.format();
+            Serial.println(ok ? "erased" : "erase FAILED: nothing is certain, flash again with an erase");
+            Serial.flush(); delay(200);
+#if defined(ESP32)
+            nvs_flash_deinit(); nvs_flash_erase();   // Bluetooth pairings are kept there
+#endif
+            node_reboot();                     // at once: nothing may be saved again from memory
+        }
     } else if (!strcmp(cmd, "reboot")) {
         Serial.println("rebooting"); reboot_at = millis() + 500;
     } else if (!strcmp(cmd, "name")) {         // name | name <friendly text> | name clear
