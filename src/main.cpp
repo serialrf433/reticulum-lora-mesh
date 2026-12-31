@@ -806,7 +806,8 @@ static void node_reboot() {
 // back-to-back chunks, faster than the loop drains it while a LoRa frame is being handled.
 static BLEUart   bleuart(768);
 static char      ble_pin[7]      = "000000";   // 6-digit pairing PIN
-static bool      ble_advertising = false;
+static bool      ble_advertising = false;   // it is up: advertising, or a phone is connected
+static bool      ble_wanted = false;        // what was asked for and is saved (`ble on`); it can be asked for and not yet up
 static bool      ble_inited      = false;      // SoftDevice/BLE stack brought up yet?
 
 // These callbacks run in the SoftDevice event task — NEVER do USB/console I/O here.
@@ -931,7 +932,7 @@ static void cfg_save() {
     AgnBleCfg want = {};
     want.magic = CFG_MAGIC;
     strncpy(want.pin, ble_pin, 6); want.pin[6] = 0;
-    want.enabled = ble_advertising ? 1 : 0;
+    want.enabled = ble_wanted ? 1 : 0;    // what was asked, not whether it came up: a start that fails now works after a restart
     AgnBleCfg cur;
     if (cfg_read(cur) && memcmp(&cur, &want, sizeof(want)) == 0) return;  // unchanged -> no write
     store_save(CFG_PATH, &want, sizeof(want));
@@ -951,7 +952,7 @@ static void cfg_load() {
         // BLE/SoftDevice problem at all but a stack overflow on the Ed25519 announce-verify path
         // (fixed in 1f24975: agn_main_task 2048->4096 words + off-stack crypto bufs). With the
         // real cause fixed, the guard is obsolete — see memory v2-ble-hardware-regressions.
-        cfg_ble_enabled = c.enabled;
+        cfg_ble_enabled = ble_wanted = c.enabled;
     } else { ble_gen_pin(); cfg_first_boot = true; }
 }
 
@@ -963,6 +964,12 @@ static void ble_start_adv() {
     // Report only if advertising ACTUALLY started: start() returns false when the underlying
     // sd_ble_gap_adv_start fails (the silent runtime-enable failure that left the node telling
     // the mesh ble=on while dark -> controller showed BLE on when it wasn't). Truthful now.
+#if !defined(ESP32)
+    // Already advertising, or a phone is connected (advertising resumes when it leaves): start()
+    // refuses then. That refusal was taken for "Bluetooth is off" and SAVED, so a second
+    // `ble on`, a new PIN or `ble on` from a connected phone turned Bluetooth off for good.
+    if (ble_connected || Bluefruit.Advertising.isRunning()) { ble_advertising = true; return; }
+#endif
     ble_advertising = Bluefruit.Advertising.start(0);   // 0 = advertise until connected
 }
 static void ble_stop_adv() {
@@ -2266,7 +2273,7 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
         // unreliable (on never advertised; a live off worked only intermittently), but the boot
         // path is deterministic: persist enabled=on, ack, reboot — on=advertise, off=stay down.
         if (!on) ble_stop_adv();      // best-effort immediate stop; the reboot is the real guarantee
-        ble_advertising = on;         // cfg_save persists `enabled` from this; boot applies it
+        ble_wanted = ble_advertising = on;   // cfg_save persists `enabled` from this; boot applies it
         cfg_save();
         reboot_at = millis() + 3000;  // reboot after the ack drains the TX queue
         snprintf(line, sizeof(line), "[ctrl] BLE %s — rebooting (counter=%lu)",
@@ -2300,7 +2307,7 @@ static void ctrl_apply_verified(const mesh::CtrlMsg& m, node_id_t reply_to) {
             // a retune that breaks mesh connectivity is recoverable over BLE rescue (remote-config §4).
             rf_save(c);                       // persist the new PHY (applied on the reboot below)
 #ifdef AGN_BLE
-            ble_advertising = true; cfg_save();   // BLE-on rescue across the retune reboot
+            ble_wanted = ble_advertising = true; cfg_save();   // BLE-on rescue across the retune reboot
 #endif
             snprintf(l, sizeof(l), "[ctrl] RETUNE staged freq=%lu bw=%lu sf=%u cr=%u sync=0x%02X pre=%u — rebooting (counter=%lu)",
                      (unsigned long)c.freq_hz, (unsigned long)c.bw_hz, (unsigned)c.sf, (unsigned)c.cr,
@@ -2390,7 +2397,7 @@ static bool node_companion() {
     return true;
 #endif
 #ifdef AGN_BLE
-    if (ble_advertising) return true;
+    if (ble_advertising || ble_wanted) return true;
 #endif
     return kiss_mode || kiss_pause.active();
 }
@@ -3796,8 +3803,8 @@ static void handle_command(char* line) {
 #ifdef AGN_BLE
     } else if (!strcmp(cmd, "ble")) {        // ble | ble on | ble off | ble unbond
         char* a = strtok(nullptr, " ");
-        if (a && !strcmp(a, "on"))  { ble_start_adv(); cfg_save(); }
-        else if (a && !strcmp(a, "off")) { ble_stop_adv(); cfg_save(); }
+        if (a && !strcmp(a, "on"))  { ble_wanted = true; ble_start_adv(); cfg_save(); }
+        else if (a && !strcmp(a, "off")) { ble_wanted = false; ble_stop_adv(); cfg_save(); }
         else if (a && (!strcmp(a, "unbond") || !strcmp(a, "clear"))) {
             // Wipe stored bonds. Reflashing the app does NOT erase the InternalFS bond
             // store, so a node keeps stale keys after a phone deletes its pairing -> the
@@ -3808,18 +3815,18 @@ static void handle_command(char* line) {
             if (ble_advertising) ble_start_adv();  // restart clean advertising
             Serial.println("BLE bonds cleared — re-pair from the phone now");
         }
-        char m[120]; char myidhx[33]; nid_hex(my_id, myidhx);
+        char m[168]; char myidhx[33]; nid_hex(my_id, myidhx);
         char advnm[BLE_NAME_BUF]; ble_adv_name(advnm, sizeof(advnm));
         // Show the ACTUAL advertised name AND the full id (the id is the authoritative field
         // apps/webapps should parse — `id=<32hex>`; the adv name is a discovery filter only).
-        snprintf(m, sizeof(m), "BLE name=%s id=%s advertising=%d connected=%d PIN=%s",
-                 advnm, myidhx, (int)ble_advertising, (int)ble_connected, ble_pin);
+        snprintf(m, sizeof(m), "BLE name=%s id=%s advertising=%d connected=%d PIN=%s saved=%s",
+                 advnm, myidhx, (int)ble_advertising, (int)ble_connected, ble_pin, ble_wanted ? "on" : "off");
         Serial.println(m);
     } else if (!strcmp(cmd, "blepin")) {     // blepin | blepin random | blepin <6 digits>
         char* a = strtok(nullptr, " ");
         if (a && !strcmp(a, "random")) ble_gen_pin();
         else if (a && strlen(a) == 6) { strncpy(ble_pin, a, 6); ble_pin[6] = 0; }
-        if (ble_advertising) ble_start_adv();   // re-apply for the next pairing
+        if (ble_wanted) ble_start_adv();        // re-apply for the next pairing
         cfg_save();                             // persist the new PIN across reboots
         char m[40]; snprintf(m, sizeof(m), "BLE PIN=%s (saved)", ble_pin); Serial.println(m);
     } else if (!strcmp(cmd, "bletest")) {    // bletest <size> [count] — notify-hop soak, zero RF
