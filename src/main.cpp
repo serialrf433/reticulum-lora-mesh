@@ -4992,7 +4992,7 @@ static void agn_loop_once() {
     { static uint32_t seen = 0;
       if (radio.recover_count() != seen) {
           seen = radio.recover_count();
-          char l[160]; snprintf(l, sizeof(l), "[radio] stopped answering: set up again (%lu since boot)%s  why: %s",
+          char l[200]; snprintf(l, sizeof(l), "[radio] stopped answering: set up again (%lu since boot)%s  why: %s",
                                (unsigned long)seen, radio.recover_failed() ? ", FAILED" : "", radio.recover_why());
           Serial.println(l);
           if (radio.recover_failed() >= 6) node_reboot();     // half a minute without a radio

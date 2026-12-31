@@ -2,6 +2,7 @@
 #include "board_config.h"
 #include <SPI.h>
 #include <math.h>   // lroundf
+#include <stdio.h>  // snprintf
 
 // SX1262 max single-frame size. Stack buffer in poll() is sized to this.
 static const uint16_t RADIO_MAX_FRAME = 255;

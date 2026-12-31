@@ -239,7 +239,7 @@ private:
     bool     refused_ = false;                     // the chip rejected a command it must accept
     uint32_t recover_count_ = 0, late_irq_ = 0, recover_next_ms_ = 0;
     uint8_t  recover_failed_ = 0;
-    char     why_[72] = "";
+    char     why_[112] = "";
     int16_t  last_err_ = 0;          // the last command the chip refused
 #ifdef AGN_EVLOG
     static volatile bool skip_irq_;
