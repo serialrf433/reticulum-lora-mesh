@@ -271,6 +271,11 @@ void RadioHal::recover() {
     uint32_t now = millis();
     if (recover_failed_ && (int32_t)(now - recover_next_ms_) < 0) return;
     recover_count_++;
+    // Before the chip is set up again: what it was doing, for how long, and what its lines say.
+    snprintf(why_, sizeof(why_), "%s %s after %lu of %lu ms err=%d dio1=%d busy=%d irq=0x%lX",
+             refused_ ? "refused" : "silent", state_ == TX ? "tx" : state_ == CAD ? "scan" : "rx",
+             (unsigned long)(now - op_start_ms_), (unsigned long)op_limit_ms_, (int)last_err_,
+             (int)digitalRead(LORA_DIO1), (int)digitalRead(LORA_BUSY), (unsigned long)radio_.getIrqFlags());
 #if defined(LORA_POWER_EN)
     // The supply is ours to switch: start from a chip that has really been off.
     digitalWrite(LORA_POWER_EN, LOW);  delay(20);
@@ -415,6 +420,7 @@ void RadioHal::start_pending_tx() {
     op_limit_ms_ = mesh::radio_tx_limit_ms((uint32_t)(radio_.getTimeOnAir(pend_len_) / 1000u));
     pend_len_ = 0;
     if (st != RADIOLIB_ERR_NONE) {
+        last_err_ = st;
         // Mirror the old send() failure path: recover into RX and drop the frame
         // (per-hop ARQ re-sends data; beacons have the next period).
         arm_rx();
