@@ -237,6 +237,15 @@ const tests = {
     await fresh(); await connect(); await pick(SOLAR);
     await until(`rem_info.textContent.includes('firmware before v0.26.0')`);
   },
+  async 'a node is erased only after a question, and older firmware says it cannot'() {
+    await fresh(); await click('mode-flash'); await click('provConnectUsb'); await until(`provName.textContent === 'Bench Node'`);
+    await ev('window.confirm = () => false'); await click('eraseNode'); await sleep(300);
+    assert.ok(!mesh.lines.includes('erase all'), 'not without a yes');
+    await ev('window.confirm = () => true'); await click('eraseNode'); await until(`provMsg.textContent.includes('restarts as a new node')`);
+    assert.ok(mesh.erased); await until('!provConnected', 4000);
+    mesh.old = true; await click('provConnectUsb'); await until('provConnected'); await sleep(600); await click('eraseNode');
+    await until(`provMsg.textContent.includes('does not have it yet')`);
+  },
   async 'bad values are refused before anything is sent'() {
     await fresh(); await connect(); await pick(SOLAR); const sent = () => mesh.lines.filter(l => l.startsWith('ctrlsend')).length;
     await ev(`rem_cut.value = 2000; rem_lb_set.click(); rem_cut.value = 3300; rem_res.value = 3350; rem_lb_set.click(); rem_beacon.value = 2; rem_beacon_set.click()`);

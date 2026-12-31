@@ -170,6 +170,9 @@
       appears as a <b>new</b> port that you pick once more. Tick "already in bootloader" for a
       new board or one you have double-tapped reset on (a T1000-E has no reset button: hold its
       button while you plug in the cable). Flash every node with the same version.</p>
+    <p class="hint"><b>To wipe a node</b> (as new: no settings, a new node id, no pairings): flash it,
+      then press <b>Erase this node</b> at the end of the next page. An ESP32 board can also be erased
+      in the flashing dialog (“Erase device”).</p>
     <details style="margin:6px 0 12px">
       <summary class="hint" style="cursor:pointer;margin:0">Firmware source</summary>
       <p class="hint">Firmware is served from <code>./fw/</code>
@@ -441,6 +444,15 @@
         <button class="act" id="cmdsend">Send</button>
       </div>
       <div id="provLog"></div>
+    </div>
+
+    <div class="card">
+      <h3>Erase this node</h3>
+      <p class="hint">Makes the node as new: every setting, its radio settings, its name, its
+        Bluetooth pairings and its controller key are gone, and it gets a <b>new node id</b>, so
+        others see it as another node. The firmware stays. For a node that changes hands or
+        misbehaves. Needs firmware 0.26.2 or newer.</p>
+      <div class="row"><button class="act" id="eraseNode" style="border-color:#c0392b;color:#c0392b">Erase this node…</button></div>
     </div>
 
     <div class="row" style="margin-top:14px">
